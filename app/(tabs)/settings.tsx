@@ -7,6 +7,7 @@ import {
   ScrollView,
   Switch,
   Alert,
+  ActivityIndicator,
   StyleSheet,
 } from 'react-native';
 import { useFocusEffect } from 'expo-router';
@@ -18,15 +19,35 @@ import { SAMPLE_MESSAGES } from '../../src/services/smsParser.samples';
 import { CATEGORY_MAP } from '../../src/constants/categories';
 import { addExpense } from '../../src/db/expensesRepo';
 import { getSetting, setSetting } from '../../src/db/settingsRepo';
+import {
+  configureDueReminder,
+  getSavedDueReminderCadence,
+  sendTestDueNotification,
+  type ReminderCadence,
+} from '../../src/services/reminderService';
+import { exportExpensesToCsv } from '../../src/services/csvExport';
 import * as NotificationListener from '../../modules/notification-listener';
 
 const GEMINI_KEY_SETTING = 'gemini_api_key';
+
+const CADENCE_OPTIONS: { key: ReminderCadence; label: string }[] = [
+  { key: 'off', label: 'Off' },
+  { key: 'daily', label: 'Daily' },
+  { key: 'weekly', label: 'Weekly' },
+  { key: 'biweekly', label: 'Bi-weekly' },
+];
 
 export default function SettingsScreen() {
   // ── Auto-Capture state ───────────────────────
   const [notifAvailable] = useState(NotificationListener.isAvailable);
   const [notifPermission, setNotifPermission] = useState(false);
   const [autoCaptureOn, setAutoCaptureOn] = useState(true);
+
+  // ── Scheduled Due Reminders & Export state ───
+  const [cadence, setCadence] = useState<ReminderCadence>('off');
+  const [updatingCadence, setUpdatingCadence] = useState(false);
+  const [testingNotif, setTestingNotif] = useState(false);
+  const [exportingCsv, setExportingCsv] = useState(false);
 
   // ── Bill Scanner (OCR) API Key state ─────────
   const [apiKeyInput, setApiKeyInput] = useState('');
@@ -46,6 +67,8 @@ export default function SettingsScreen() {
       getSetting('auto_capture_enabled').then((val) => {
         setAutoCaptureOn(val !== 'false');
       });
+      // Scheduled due reminders
+      getSavedDueReminderCadence().then(setCadence);
       // OCR key
       getSetting(GEMINI_KEY_SETTING).then((existing) => {
         setHasSavedKey(Boolean(existing));
@@ -53,6 +76,58 @@ export default function SettingsScreen() {
       });
     }, []),
   );
+
+  async function handleSelectCadence(next: ReminderCadence) {
+    setUpdatingCadence(true);
+    try {
+      await configureDueReminder(next);
+      setCadence(next);
+      Alert.alert(
+        next === 'off' ? 'Reminders Off' : '⏰ Reminder Scheduled',
+        next === 'off'
+          ? 'Scheduled due reminders cancelled.'
+          : `Due reminders set to ${next} (7:00 PM local time).`,
+      );
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : 'Failed to configure reminder.';
+      Alert.alert('Reminder Error', msg);
+    } finally {
+      setUpdatingCadence(false);
+    }
+  }
+
+  async function handleTestReminderNotification() {
+    setTestingNotif(true);
+    try {
+      const summary = await sendTestDueNotification();
+      Alert.alert(
+        '🔔 Notification Sent',
+        summary.friendCount === 0
+          ? 'Sent live summary: All settled!'
+          : `Sent live summary: ${summary.friendCount} friend(s) owe ₹${summary.totalOwed.toFixed(2)}.`,
+      );
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : 'Could not send test notification.';
+      Alert.alert('Notification Error', msg);
+    } finally {
+      setTestingNotif(false);
+    }
+  }
+
+  async function handleExportCsv() {
+    setExportingCsv(true);
+    try {
+      const res = await exportExpensesToCsv();
+      if (!res.exported) {
+        Alert.alert('Export Expenses', res.message);
+      }
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : 'Failed to export CSV.';
+      Alert.alert('Export Error', msg);
+    } finally {
+      setExportingCsv(false);
+    }
+  }
 
   async function handleToggleAutoCapture(value: boolean) {
     setAutoCaptureOn(value);
@@ -171,6 +246,64 @@ export default function SettingsScreen() {
             />
           </View>
         )}
+      </View>
+
+      {/* ── Scheduled Due Reminders ──────────────── */}
+      <View style={styles.ocrCard}>
+        <View style={styles.ocrHeader}>
+          <Text style={styles.ocrTitle}>⏰ Scheduled Due Reminders</Text>
+          <Text style={[styles.keyStatus, cadence !== 'off' ? styles.keyStatusOk : styles.keyStatusInfo]}>
+            {cadence === 'off' ? 'Off' : `Active (${cadence})`}
+          </Text>
+        </View>
+        <Text style={styles.ocrHint}>
+          Get a local reminder to check unsettled friend balances and send nudges.
+        </Text>
+        <View style={styles.cadenceRow}>
+          {CADENCE_OPTIONS.map((opt) => {
+            const active = cadence === opt.key;
+            return (
+              <TouchableOpacity
+                key={opt.key}
+                style={[styles.cadencePill, active && styles.cadencePillActive]}
+                onPress={() => handleSelectCadence(opt.key)}
+                disabled={updatingCadence}
+              >
+                <Text style={[styles.cadenceText, active && styles.cadenceTextActive]}>
+                  {opt.label}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+        <TouchableOpacity
+          style={[styles.secondaryBtn, testingNotif && { opacity: 0.6 }]}
+          onPress={handleTestReminderNotification}
+          disabled={testingNotif}
+        >
+          <Text style={styles.secondaryBtnText}>
+            {testingNotif ? 'Sending…' : '🔔  Test Reminder Notification'}
+          </Text>
+        </TouchableOpacity>
+      </View>
+
+      {/* ── Backup & Export ──────────────────────── */}
+      <View style={styles.ocrCard}>
+        <Text style={styles.ocrTitle}>📤 Backup & Export</Text>
+        <Text style={[styles.ocrHint, { marginTop: 6 }]}>
+          Export your full expense history to a standard RFC-4180 CSV spreadsheet.
+        </Text>
+        <TouchableOpacity
+          style={[styles.exportBtn, exportingCsv && { opacity: 0.6 }]}
+          onPress={handleExportCsv}
+          disabled={exportingCsv}
+        >
+          {exportingCsv ? (
+            <ActivityIndicator size="small" color="#FFF" />
+          ) : (
+            <Text style={styles.exportBtnText}>📄  Export Expenses (CSV)</Text>
+          )}
+        </TouchableOpacity>
       </View>
 
       {/* ── Bill Scanner (OCR) Setup ─────────────── */}
@@ -494,4 +627,37 @@ const styles = StyleSheet.create({
     borderTopColor: '#222',
   },
   acToggleLabel: { color: '#CCC', fontSize: 13, fontWeight: '600' },
+
+  /* Reminders & Export */
+  cadenceRow: { flexDirection: 'row', gap: 8, flexWrap: 'wrap', marginBottom: 12 },
+  cadencePill: {
+    flex: 1,
+    minWidth: 70,
+    paddingVertical: 9,
+    paddingHorizontal: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#2A2A2A',
+    backgroundColor: '#1A1A1A',
+    alignItems: 'center',
+  },
+  cadencePillActive: { borderColor: '#7C5CFC', backgroundColor: '#7C5CFC25' },
+  cadenceText: { color: '#999', fontSize: 12, fontWeight: '600' },
+  cadenceTextActive: { color: '#B79FFF', fontWeight: '700' },
+  secondaryBtn: {
+    backgroundColor: '#1F1F1F',
+    borderRadius: 10,
+    paddingVertical: 11,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#7C5CFC50',
+  },
+  secondaryBtnText: { color: '#B79FFF', fontSize: 13, fontWeight: '700' },
+  exportBtn: {
+    backgroundColor: '#4ECDC4',
+    borderRadius: 10,
+    paddingVertical: 12,
+    alignItems: 'center',
+  },
+  exportBtnText: { color: '#0D0D0D', fontSize: 14, fontWeight: '800' },
 });

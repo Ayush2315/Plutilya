@@ -148,3 +148,23 @@ export function formatSplitShareMessage(
   lines.push('', '📲 _Sent via Plutilya_');
   return lines.join('\n');
 }
+
+/**
+ * Formats a polite WhatsApp/SMS reminder listing all friends' pending balances.
+ */
+export function formatAllDuesReminderMessage(
+  dues: { friend_name: string; total_owed: number }[],
+): string {
+  const total = dues.reduce((sum, d) => sum + d.total_owed, 0);
+  const lines: string[] = [
+    'Hey everyone! 👋 Quick Plutilya reminder of pending dues:',
+    '',
+  ];
+
+  for (const d of dues) {
+    lines.push(`• *${d.friend_name}*: ₹${d.total_owed.toFixed(2)}`);
+  }
+
+  lines.push('', `*Total Pending:* ₹${total.toFixed(2)}`, '📲 _Sent via Plutilya_');
+  return lines.join('\n');
+}

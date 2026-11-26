@@ -7,6 +7,7 @@ import {
   FlatList,
   Modal,
   Alert,
+  Share,
   StyleSheet,
   KeyboardAvoidingView,
   Platform,
@@ -21,6 +22,8 @@ import {
   createGroup,
   type GroupWithMembers,
 } from '../../src/db/groupsRepo';
+import { getAllPendingDues, type PendingDueRow } from '../../src/db/splitsRepo';
+import { formatAllDuesReminderMessage } from '../../src/services/splitEngine';
 import type { Friend } from '../../src/types/models';
 
 type Tab = 'groups' | 'friends';
@@ -32,6 +35,7 @@ export default function GroupsScreen() {
   // ── Data ─────────────────────────────────────────
   const [friends, setFriends] = useState<Friend[]>([]);
   const [groups, setGroups] = useState<GroupWithMembers[]>([]);
+  const [pendingDues, setPendingDues] = useState<PendingDueRow[]>([]);
 
   // ── Friend modal ────────────────────────────────
   const [showFriendModal, setShowFriendModal] = useState(false);
@@ -44,13 +48,20 @@ export default function GroupsScreen() {
   const [selectedFriendIds, setSelectedFriendIds] = useState<Set<number>>(new Set());
 
   const loadData = useCallback(async () => {
-    const [f, g] = await Promise.all([
+    const [f, g, dues] = await Promise.all([
       getAllFriends(),
       getAllGroupsWithMembers(),
+      getAllPendingDues(),
     ]);
     setFriends(f);
     setGroups(g);
+    setPendingDues(dues);
   }, []);
+
+  async function handleShareAllDues() {
+    if (pendingDues.length === 0) return;
+    await Share.share({ message: formatAllDuesReminderMessage(pendingDues) });
+  }
 
   useFocusEffect(
     useCallback(() => {
@@ -119,8 +130,27 @@ export default function GroupsScreen() {
   //  RENDER
   // ════════════════════════════════════════════════
 
+  const totalPendingDues = pendingDues.reduce((sum, d) => sum + d.total_owed, 0);
+
   return (
     <View style={styles.container}>
+      {/* ── Total Pending Dues Summary Banner ───── */}
+      <View style={styles.duesBanner}>
+        <View style={styles.duesInfo}>
+          <Text style={styles.duesLabel}>💸 Total Pending Dues</Text>
+          <Text style={styles.duesAmount}>
+            {pendingDues.length > 0
+              ? `₹${totalPendingDues.toFixed(2)} (${pendingDues.length} ${pendingDues.length === 1 ? 'friend' : 'friends'})`
+              : 'All settled ✓'}
+          </Text>
+        </View>
+        {pendingDues.length > 0 && (
+          <TouchableOpacity style={styles.shareAllBtn} onPress={handleShareAllDues}>
+            <Text style={styles.shareAllBtnText}>Share All Reminders</Text>
+          </TouchableOpacity>
+        )}
+      </View>
+
       {/* ── Segmented toggle ────────────────────── */}
       <View style={styles.segRow}>
         {(['groups', 'friends'] as Tab[]).map((t) => (
@@ -453,4 +483,30 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   saveBtnText: { color: '#FFF', fontSize: 15, fontWeight: '700' },
+
+  /* total pending dues banner */
+  duesBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#161616',
+    marginHorizontal: 16,
+    marginTop: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#7C5CFC40',
+    gap: 10,
+  },
+  duesInfo: { flex: 1 },
+  duesLabel: { color: '#AAA', fontSize: 12, fontWeight: '600' },
+  duesAmount: { color: '#4ECDC4', fontSize: 16, fontWeight: '800', marginTop: 2 },
+  shareAllBtn: {
+    backgroundColor: '#7C5CFC',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+  },
+  shareAllBtnText: { color: '#FFF', fontSize: 12, fontWeight: '700' },
 });

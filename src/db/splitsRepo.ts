@@ -32,6 +32,14 @@ export interface GroupDuesRow {
   total_unsettled: number;
 }
 
+// ─── Global pending dues row ─────────────────────────────────────────
+export interface PendingDueRow {
+  friend_id: number;
+  friend_name: string;
+  phone_number: string | null;
+  total_owed: number;
+}
+
 // ═════════════════════════════════════════════════════════════════════
 //  ENSURE SYNTHETIC ITEM (for non-itemized expenses)
 // ═════════════════════════════════════════════════════════════════════
@@ -164,5 +172,23 @@ export async function getGroupDuesSummary(
      GROUP BY f.id
      ORDER BY total_unsettled DESC`,
     [groupId],
+  );
+}
+
+/** All friends with unsettled dues > 0 across all expenses, ordered highest first. */
+export async function getAllPendingDues(): Promise<PendingDueRow[]> {
+  const db = await getDb();
+  return db.getAllAsync<PendingDueRow>(
+    `SELECT
+       f.id AS friend_id,
+       f.name AS friend_name,
+       f.phone_number,
+       COALESCE(SUM(s.share_amount), 0) AS total_owed
+     FROM item_splits s
+     INNER JOIN friends f ON f.id = s.friend_id
+     WHERE s.is_settled = 0
+     GROUP BY f.id
+     HAVING total_owed > 0.005
+     ORDER BY total_owed DESC`,
   );
 }

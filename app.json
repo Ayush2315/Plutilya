@@ -27,7 +27,9 @@
     "plugins": [
       "expo-sqlite",
       "expo-router",
-      "expo-status-bar"
+      "expo-status-bar",
+      "expo-sharing",
+      "expo-notifications"
     ]
   }
 }
