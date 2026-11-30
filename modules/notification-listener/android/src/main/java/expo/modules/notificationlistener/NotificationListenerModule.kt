@@ -33,10 +33,13 @@ class NotificationListenerModule : Module() {
     }
 
     Function("openNotificationAccessSettings") {
-      val ctx = appContext.reactContext ?: return@Function
-      val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
-      intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-      ctx.startActivity(intent)
+      val ctx = appContext.reactContext
+      if (ctx != null) {
+        val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        ctx.startActivity(intent)
+      }
+      null
     }
 
     Function("consumePendingNotifications") {
