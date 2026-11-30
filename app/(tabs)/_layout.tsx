@@ -1,10 +1,45 @@
+import { useEffect, useRef } from 'react';
+import { Animated, Platform, StyleSheet, View } from 'react-native';
 import { Tabs } from 'expo-router';
-import { Text, StyleSheet, type TextStyle } from 'react-native';
+import {
+  LayoutDashboard,
+  PlusCircle,
+  Users,
+  Settings,
+} from 'lucide-react-native';
+import { GLASS_BLUR, THEME } from '../../src/theme/theme';
 
-/** Simple emoji-based tab icon (keeps deps minimal in M1). */
-function TabIcon({ emoji, focused }: { emoji: string; focused: boolean }) {
+const NATIVE_DRIVER = Platform.OS !== 'web';
+
+function TabIcon({
+  focused,
+  children,
+}: {
+  focused: boolean;
+  children: React.ReactNode;
+}) {
+  const scale = useRef(new Animated.Value(focused ? 1.08 : 1)).current;
+
+  useEffect(() => {
+    Animated.spring(scale, {
+      toValue: focused ? 1.08 : 1,
+      speed: 24,
+      bounciness: 10,
+      useNativeDriver: NATIVE_DRIVER,
+    }).start();
+  }, [focused, scale]);
+
   return (
-    <Text style={[styles.icon, focused && styles.iconFocused]}>{emoji}</Text>
+    <Animated.View
+      style={[
+        styles.iconWrap,
+        focused && styles.iconWrapActive,
+        { transform: [{ scale }] },
+      ]}
+    >
+      {focused ? <View style={styles.activeDot} /> : null}
+      {children}
+    </Animated.View>
   );
 }
 
@@ -12,22 +47,53 @@ export default function TabsLayout() {
   return (
     <Tabs
       screenOptions={{
-        headerStyle: { backgroundColor: '#121212' },
-        headerTintColor: '#F5F5F5',
-        tabBarStyle: {
-          backgroundColor: '#121212',
-          borderTopColor: '#2A2A2A',
+        lazy: false,
+        sceneStyle: { backgroundColor: THEME.canvas },
+        headerStyle: {
+          backgroundColor: THEME.canvas,
+          borderBottomWidth: 1,
+          borderBottomColor: THEME.border,
+          ...(GLASS_BLUR ?? {}),
         },
-        tabBarActiveTintColor: '#7C5CFC',
-        tabBarInactiveTintColor: '#888',
+        headerTitleStyle: {
+          color: THEME.textPrimary,
+          fontSize: 19,
+          fontWeight: '900',
+          letterSpacing: -0.4,
+        },
+        headerShadowVisible: false,
+        headerTintColor: THEME.textPrimary,
+        tabBarStyle: {
+          backgroundColor: THEME.tabBar,
+          borderTopColor: THEME.borderStrong,
+          borderTopWidth: 1,
+          height: 74,
+          paddingBottom: 10,
+          paddingTop: 7,
+          ...(GLASS_BLUR ?? {}),
+        },
+        tabBarItemStyle: {
+          paddingVertical: 2,
+        },
+        tabBarLabelStyle: {
+          fontSize: 11,
+          fontWeight: '700',
+          lineHeight: 14,
+          marginTop: 2,
+        },
+        tabBarActiveTintColor: THEME.primaryGlow,
+        tabBarInactiveTintColor: THEME.textMuted,
       }}
     >
       <Tabs.Screen
         name="dashboard"
         options={{
           title: 'Dashboard',
-          tabBarIcon: ({ focused }) => (
-            <TabIcon emoji="📊" focused={focused} />
+          headerTitle: 'Plutilya · Leonida',
+          tabBarIcon: ({ color, focused }) => (
+            <TabIcon focused={focused}>
+              <LayoutDashboard size={20} color={color} strokeWidth={focused ? 2.5 : 2} />
+            </TabIcon>
           ),
         }}
       />
@@ -35,17 +101,23 @@ export default function TabsLayout() {
         name="add-expense"
         options={{
           title: 'Add',
-          tabBarIcon: ({ focused }) => (
-            <TabIcon emoji="➕" focused={focused} />
+          headerTitle: 'New Drop',
+          tabBarIcon: ({ color, focused }) => (
+            <TabIcon focused={focused}>
+              <PlusCircle size={20} color={color} strokeWidth={focused ? 2.5 : 2} />
+            </TabIcon>
           ),
         }}
       />
       <Tabs.Screen
         name="groups"
         options={{
-          title: 'Groups',
-          tabBarIcon: ({ focused }) => (
-            <TabIcon emoji="👥" focused={focused} />
+          title: 'Squad',
+          headerTitle: 'Squad & Dues',
+          tabBarIcon: ({ color, focused }) => (
+            <TabIcon focused={focused}>
+              <Users size={20} color={color} strokeWidth={focused ? 2.5 : 2} />
+            </TabIcon>
           ),
         }}
       />
@@ -53,8 +125,10 @@ export default function TabsLayout() {
         name="settings"
         options={{
           title: 'Settings',
-          tabBarIcon: ({ focused }) => (
-            <TabIcon emoji="⚙️" focused={focused} />
+          tabBarIcon: ({ color, focused }) => (
+            <TabIcon focused={focused}>
+              <Settings size={20} color={color} strokeWidth={focused ? 2.5 : 2} />
+            </TabIcon>
           ),
         }}
       />
@@ -63,11 +137,24 @@ export default function TabsLayout() {
 }
 
 const styles = StyleSheet.create({
-  icon: {
-    fontSize: 22,
-    opacity: 0.6,
-  } as TextStyle,
-  iconFocused: {
-    opacity: 1,
-  } as TextStyle,
+  iconWrap: {
+    paddingHorizontal: 16,
+    paddingVertical: 4,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  iconWrapActive: {
+    backgroundColor: 'rgba(255, 95, 162, 0.22)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 148, 196, 0.35)',
+  },
+  activeDot: {
+    position: 'absolute',
+    top: -7,
+    width: 18,
+    height: 3,
+    borderRadius: 2,
+    backgroundColor: THEME.primary,
+  },
 });

@@ -1,27 +1,48 @@
+import { Platform } from 'react-native';
 import * as SQLite from 'expo-sqlite';
 
 const DB_NAME = 'plutilya.db';
 
+async function ensureColumn(
+  db: SQLite.SQLiteDatabase,
+  table: string,
+  column: string,
+  definition: string,
+): Promise<void> {
+  const cols = await db.getAllAsync<{ name: string }>(`PRAGMA table_info(${table})`);
+  if (!cols.some((c) => c.name === column)) {
+    await db.execAsync(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition};`);
+  }
+}
+
 /**
- * Opens (or creates) the database and ensures all tables exist.
+ * Opens (or creates) the database and ensures all tables & safe migrations exist.
  * Call once at app startup.
  */
 export async function initDatabase(): Promise<SQLite.SQLiteDatabase> {
   const db = await SQLite.openDatabaseAsync(DB_NAME);
 
+  if (Platform.OS !== 'web') {
+    try {
+      await db.execAsync('PRAGMA journal_mode = WAL;');
+    } catch {
+      // Ignore if WAL is unsupported on this SQLite engine
+    }
+  }
+
   await db.execAsync(`
-    PRAGMA journal_mode = WAL;
     PRAGMA foreign_keys = ON;
 
     CREATE TABLE IF NOT EXISTS expenses (
-      id         INTEGER PRIMARY KEY AUTOINCREMENT,
-      amount     REAL    NOT NULL,
-      merchant   TEXT    NOT NULL DEFAULT '',
-      app_name   TEXT,
-      category   TEXT    NOT NULL DEFAULT 'uncategorized',
-      source     TEXT    NOT NULL CHECK (source IN ('sms','notification','ocr','manual')),
-      timestamp  TEXT    NOT NULL DEFAULT (datetime('now')),
-      notes      TEXT
+      id                INTEGER PRIMARY KEY AUTOINCREMENT,
+      amount            REAL    NOT NULL,
+      merchant          TEXT    NOT NULL DEFAULT '',
+      app_name          TEXT,
+      category          TEXT    NOT NULL DEFAULT 'uncategorized',
+      source            TEXT    NOT NULL CHECK (source IN ('sms','notification','ocr','manual')),
+      timestamp         TEXT    NOT NULL DEFAULT (datetime('now')),
+      notes             TEXT,
+      paid_by_friend_id INTEGER REFERENCES friends(id) ON DELETE SET NULL
     );
 
     CREATE TABLE IF NOT EXISTS expense_items (
@@ -57,9 +78,12 @@ export async function initDatabase(): Promise<SQLite.SQLiteDatabase> {
       id              INTEGER PRIMARY KEY AUTOINCREMENT,
       expense_item_id INTEGER NOT NULL,
       friend_id       INTEGER NOT NULL,
-      share_quantity   REAL    NOT NULL DEFAULT 0,
-      share_amount     REAL    NOT NULL DEFAULT 0,
-      is_settled       INTEGER NOT NULL DEFAULT 0,
+      share_quantity  REAL    NOT NULL DEFAULT 0,
+      share_amount    REAL    NOT NULL DEFAULT 0,
+      is_settled      INTEGER NOT NULL DEFAULT 0,
+      direction       TEXT    NOT NULL DEFAULT 'owed_to_me',
+      created_at      TEXT    DEFAULT (datetime('now')),
+      settled_at      TEXT,
       FOREIGN KEY (expense_item_id) REFERENCES expense_items(id) ON DELETE CASCADE,
       FOREIGN KEY (friend_id)       REFERENCES friends(id)       ON DELETE CASCADE
     );
@@ -68,7 +92,22 @@ export async function initDatabase(): Promise<SQLite.SQLiteDatabase> {
       key   TEXT PRIMARY KEY,
       value TEXT
     );
+
+    CREATE TABLE IF NOT EXISTS unlocked_achievements (
+      id          TEXT PRIMARY KEY,
+      unlocked_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS daily_checkins (
+      day TEXT PRIMARY KEY
+    );
   `);
+
+  // Safe migrations for databases created in earlier milestones
+  await ensureColumn(db, 'expenses', 'paid_by_friend_id', 'INTEGER');
+  await ensureColumn(db, 'item_splits', 'direction', "TEXT NOT NULL DEFAULT 'owed_to_me'");
+  await ensureColumn(db, 'item_splits', 'created_at', 'TEXT');
+  await ensureColumn(db, 'item_splits', 'settled_at', 'TEXT');
 
   return db;
 }

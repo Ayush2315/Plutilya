@@ -6,14 +6,24 @@ import {
   TouchableOpacity,
   FlatList,
   Modal,
-  Alert,
-  Share,
+  ScrollView,
   StyleSheet,
   KeyboardAvoidingView,
   Platform,
-  ScrollView,
+  useWindowDimensions,
 } from 'react-native';
-import { useFocusEffect, useRouter } from 'expo-router';
+import { useRouter, useFocusEffect } from 'expo-router';
+import { LinearGradient } from 'expo-linear-gradient';
+import {
+  Users,
+  UserPlus,
+  Share2,
+  Trash2,
+  Check,
+  ChevronRight,
+  Wallet,
+  X,
+} from 'lucide-react-native';
 import {
   getAllFriends,
   addFriend,
@@ -22,45 +32,109 @@ import {
   createGroup,
   type GroupWithMembers,
 } from '../../src/db/groupsRepo';
-import { getAllPendingDues, type PendingDueRow } from '../../src/db/splitsRepo';
+import {
+  getAllPendingDues,
+  getGlobalLedgerSummary,
+  type FriendLedgerStats,
+  type GlobalLedgerSummary,
+  type PendingDueRow,
+} from '../../src/db/splitsRepo';
 import { formatAllDuesReminderMessage } from '../../src/services/splitEngine';
+import {
+  evaluateFriendPersona,
+  evaluateUserPersona,
+  type PersonaTone,
+} from '../../src/services/vicePersona';
+import { recordAppCheckinAndEvaluate } from '../../src/services/achievementsEngine';
+import { useViceFeedback } from '../../src/context/ViceFeedbackContext';
+import { confirmAction, showNotice } from '../../src/utils/dialogs';
+import { shareText } from '../../src/utils/shareText';
 import type { Friend } from '../../src/types/models';
+import { GLASS_BLUR, THEME, TABULAR_NUMS, formatINR } from '../../src/theme/theme';
+import { AvatarBadge } from '../../src/components/ui/AvatarBadge';
+import { EmptyState } from '../../src/components/ui/EmptyState';
+import {
+  AnimatedCounter,
+  FadeSlideIn,
+  PulseBeacon,
+  ShimmerSweep,
+  SpringButton,
+} from '../../src/components/ui/Motion';
+import { ViceCardArt, ViceGlassCard, ViceScreen } from '../../src/components/ui/ViceArt';
 
 type Tab = 'groups' | 'friends';
 
+function toneColors(tone: PersonaTone) {
+  if (tone === 'danger') {
+    return { color: THEME.danger, bg: THEME.dangerBg, border: 'rgba(251,113,133,0.4)' };
+  }
+  if (tone === 'warning' || tone === 'gold') {
+    return { color: THEME.gold, bg: THEME.goldTint, border: 'rgba(255,209,102,0.4)' };
+  }
+  if (tone === 'teal') {
+    return { color: THEME.teal, bg: THEME.tealTint, border: 'rgba(46,230,197,0.4)' };
+  }
+  if (tone === 'primary') {
+    return { color: THEME.primaryGlow, bg: THEME.primaryTint, border: 'rgba(255,148,196,0.4)' };
+  }
+  return { color: THEME.textSecondary, bg: THEME.surfaceElevated, border: THEME.border };
+}
+
 export default function GroupsScreen() {
   const router = useRouter();
+  const { width } = useWindowDimensions();
+  const isWide = width >= 860;
+  const { celebrateSecrets } = useViceFeedback();
   const [tab, setTab] = useState<Tab>('groups');
 
-  // ── Data ─────────────────────────────────────────
   const [friends, setFriends] = useState<Friend[]>([]);
   const [groups, setGroups] = useState<GroupWithMembers[]>([]);
   const [pendingDues, setPendingDues] = useState<PendingDueRow[]>([]);
+  const [ledger, setLedger] = useState<GlobalLedgerSummary>({
+    owedToMeTotal: 0,
+    iOweTotal: 0,
+    netBalance: 0,
+    unsettledFriendCount: 0,
+    settledCount: 0,
+    friendLedgers: [],
+  });
+  const [inspectedFriend, setInspectedFriend] =
+    useState<FriendLedgerStats | null>(null);
 
-  // ── Friend modal ────────────────────────────────
   const [showFriendModal, setShowFriendModal] = useState(false);
   const [friendName, setFriendName] = useState('');
   const [friendPhone, setFriendPhone] = useState('');
 
-  // ── Group modal ─────────────────────────────────
   const [showGroupModal, setShowGroupModal] = useState(false);
   const [groupName, setGroupName] = useState('');
-  const [selectedFriendIds, setSelectedFriendIds] = useState<Set<number>>(new Set());
+  const [selectedFriendIds, setSelectedFriendIds] = useState<Set<number>>(
+    new Set(),
+  );
 
   const loadData = useCallback(async () => {
-    const [f, g, dues] = await Promise.all([
+    const [f, g, dues, globalLedger] = await Promise.all([
       getAllFriends(),
       getAllGroupsWithMembers(),
       getAllPendingDues(),
+      getGlobalLedgerSummary(),
     ]);
     setFriends(f);
     setGroups(g);
     setPendingDues(dues);
-  }, []);
+    setLedger(globalLedger);
+
+    const unlocked = await recordAppCheckinAndEvaluate({
+      justCheckedDuesIOwe: globalLedger.iOweTotal,
+    });
+    if (unlocked.length > 0) celebrateSecrets(unlocked);
+  }, [celebrateSecrets]);
 
   async function handleShareAllDues() {
     if (pendingDues.length === 0) return;
-    await Share.share({ message: formatAllDuesReminderMessage(pendingDues) });
+    await shareText(
+      formatAllDuesReminderMessage(pendingDues),
+      'Plutilya Pending Dues',
+    );
   }
 
   useFocusEffect(
@@ -69,10 +143,9 @@ export default function GroupsScreen() {
     }, [loadData]),
   );
 
-  // ── Friend CRUD ────────────────────────────────
   async function handleAddFriend() {
     if (!friendName.trim()) {
-      Alert.alert('Required', 'Enter a name.');
+      showNotice('Required', 'Enter a friend name.');
       return;
     }
     await addFriend(friendName.trim(), friendPhone.trim() || undefined);
@@ -83,20 +156,16 @@ export default function GroupsScreen() {
   }
 
   function confirmDeleteFriend(f: Friend) {
-    Alert.alert('Delete friend?', `Remove "${f.name}"? They'll be removed from all groups.`, [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Delete',
-        style: 'destructive',
-        onPress: async () => {
-          await deleteFriend(f.id);
-          loadData();
-        },
+    confirmAction(
+      'Delete friend?',
+      `Remove "${f.name}"? They'll be removed from all groups.`,
+      async () => {
+        await deleteFriend(f.id);
+        loadData();
       },
-    ]);
+    );
   }
 
-  // ── Group CRUD ─────────────────────────────────
   function openGroupModal() {
     setGroupName('');
     setSelectedFriendIds(new Set());
@@ -114,11 +183,11 @@ export default function GroupsScreen() {
 
   async function handleCreateGroup() {
     if (!groupName.trim()) {
-      Alert.alert('Required', 'Enter a group name.');
+      showNotice('Required', 'Enter a group name.');
       return;
     }
     if (selectedFriendIds.size === 0) {
-      Alert.alert('No members', 'Select at least one friend.');
+      showNotice('No Members', 'Select at least one friend.');
       return;
     }
     await createGroup(groupName.trim(), Array.from(selectedFriendIds));
@@ -126,387 +195,840 @@ export default function GroupsScreen() {
     loadData();
   }
 
-  // ════════════════════════════════════════════════
-  //  RENDER
-  // ════════════════════════════════════════════════
-
-  const totalPendingDues = pendingDues.reduce((sum, d) => sum + d.total_owed, 0);
+  const userPersona = evaluateUserPersona({
+    owedToMeTotal: ledger.owedToMeTotal,
+    iOweTotal: ledger.iOweTotal,
+    settledCount: ledger.settledCount,
+  });
+  const userTone = toneColors(userPersona.tone);
+  const ledgerByFriendId = new Map(
+    ledger.friendLedgers.map((fl) => [fl.friend_id, fl]),
+  );
 
   return (
-    <View style={styles.container}>
-      {/* ── Total Pending Dues Summary Banner ───── */}
-      <View style={styles.duesBanner}>
-        <View style={styles.duesInfo}>
-          <Text style={styles.duesLabel}>💸 Total Pending Dues</Text>
-          <Text style={styles.duesAmount}>
-            {pendingDues.length > 0
-              ? `₹${totalPendingDues.toFixed(2)} (${pendingDues.length} ${pendingDues.length === 1 ? 'friend' : 'friends'})`
-              : 'All settled ✓'}
-          </Text>
-        </View>
-        {pendingDues.length > 0 && (
-          <TouchableOpacity style={styles.shareAllBtn} onPress={handleShareAllDues}>
-            <Text style={styles.shareAllBtnText}>Share All Reminders</Text>
-          </TouchableOpacity>
-        )}
-      </View>
+    <ViceScreen>
+      <View style={[styles.container, isWide && styles.containerWide]}>
+        {/* ═══ Left Column (Desktop) / Top Banner (Mobile): Squad Ledger ═══ */}
+        <View style={isWide ? styles.leftCol : undefined}>
+          <FadeSlideIn delay={0}>
+            <LinearGradient
+              colors={THEME.duesGradient}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 1 }}
+              style={[styles.duesBanner, isWide && styles.duesBannerWide]}
+            >
+              <ViceCardArt />
+              <ShimmerSweep />
 
-      {/* ── Segmented toggle ────────────────────── */}
-      <View style={styles.segRow}>
-        {(['groups', 'friends'] as Tab[]).map((t) => (
-          <TouchableOpacity
-            key={t}
-            style={[styles.segBtn, tab === t && styles.segBtnActive]}
-            onPress={() => setTab(t)}
-          >
-            <Text style={[styles.segText, tab === t && styles.segTextActive]}>
-              {t === 'groups' ? '👥 Groups' : '🧑 Friends'}
-            </Text>
-          </TouchableOpacity>
-        ))}
-      </View>
-
-      {/* ── Groups list ─────────────────────────── */}
-      {tab === 'groups' && (
-        <>
-          <FlatList
-            data={groups}
-            keyExtractor={(item) => String(item.id)}
-            contentContainerStyle={styles.listContent}
-            ListEmptyComponent={
-              <Text style={styles.empty}>No groups yet — create one below.</Text>
-            }
-            renderItem={({ item }) => (
-              <TouchableOpacity
-                style={styles.card}
-                onPress={() => router.push(`/group/${item.id}` as `/group/${string}`)}
-              >
-                <View style={styles.cardTop}>
-                  <Text style={styles.cardTitle}>{item.name}</Text>
-                  <View style={styles.badge}>
-                    <Text style={styles.badgeText}>{item.member_count}</Text>
-                  </View>
+              <View style={styles.bannerTop}>
+                <View style={styles.duesLabelRow}>
+                  <Wallet size={13} color={THEME.primaryGlow} />
+                  <Text style={styles.duesLabel}>SQUAD LEDGER</Text>
                 </View>
-                <Text style={styles.cardSub} numberOfLines={1}>
-                  {item.members.length > 0
-                    ? item.members.map((m) => m.name).join(', ')
-                    : 'No members'}
-                </Text>
-              </TouchableOpacity>
-            )}
-          />
-          <TouchableOpacity style={styles.fab} onPress={openGroupModal}>
-            <Text style={styles.fabText}>+ New Group</Text>
-          </TouchableOpacity>
-        </>
-      )}
-
-      {/* ── Friends list ────────────────────────── */}
-      {tab === 'friends' && (
-        <>
-          <FlatList
-            data={friends}
-            keyExtractor={(item) => String(item.id)}
-            contentContainerStyle={styles.listContent}
-            ListEmptyComponent={
-              <Text style={styles.empty}>No friends added yet.</Text>
-            }
-            renderItem={({ item }) => (
-              <View style={styles.card}>
-                <View style={styles.friendRow}>
-                  <View style={styles.friendInfo}>
-                    <Text style={styles.cardTitle}>{item.name}</Text>
-                    {item.phone_number ? (
-                      <Text style={styles.cardSub}>{item.phone_number}</Text>
-                    ) : null}
-                  </View>
-                  <TouchableOpacity
-                    style={styles.deleteBtn}
-                    onPress={() => confirmDeleteFriend(item)}
-                  >
-                    <Text style={styles.deleteBtnText}>🗑</Text>
-                  </TouchableOpacity>
+                <View
+                  style={[
+                    styles.personaBadge,
+                    { backgroundColor: userTone.bg, borderColor: userTone.border },
+                  ]}
+                >
+                  <PulseBeacon color={userTone.color} size={5} />
+                  <Text style={[styles.personaBadgeText, { color: userTone.color }]}>
+                    {userPersona.badge}
+                  </Text>
                 </View>
               </View>
-            )}
-          />
-          <TouchableOpacity
-            style={styles.fab}
-            onPress={() => {
-              setFriendName('');
-              setFriendPhone('');
-              setShowFriendModal(true);
-            }}
-          >
-            <Text style={styles.fabText}>+ Add Friend</Text>
-          </TouchableOpacity>
-        </>
-      )}
 
-      {/* ═══ Add Friend Modal ═══════════════════════ */}
-      <Modal
-        visible={showFriendModal}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setShowFriendModal(false)}
-      >
-        <KeyboardAvoidingView
-          style={styles.modalOverlay}
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        >
-          <View style={styles.modalSheet}>
-            <Text style={styles.modalTitle}>Add Friend</Text>
+              <View style={[styles.balanceRow, isWide && styles.balanceRowWide]}>
+                <View style={styles.balanceCol}>
+                  <Text style={styles.balanceCaption}>OWED TO YOU</Text>
+                  <AnimatedCounter
+                    value={ledger.owedToMeTotal}
+                    formatter={(v) => formatINR(v)}
+                    style={[styles.duesAmount, { color: THEME.teal }]}
+                  />
+                </View>
 
-            <Text style={styles.inputLabel}>Name *</Text>
-            <TextInput
-              style={styles.input}
-              placeholder="Friend's name"
-              placeholderTextColor="#555"
-              value={friendName}
-              onChangeText={setFriendName}
-            />
+                {!isWide && <View style={styles.balanceSep} />}
 
-            <Text style={styles.inputLabel}>Phone (optional)</Text>
-            <TextInput
-              style={styles.input}
-              placeholder="e.g. 9876543210"
-              placeholderTextColor="#555"
-              keyboardType="phone-pad"
-              value={friendPhone}
-              onChangeText={setFriendPhone}
-            />
+                <View style={styles.balanceCol}>
+                  <Text style={styles.balanceCaption}>YOU OWE</Text>
+                  <AnimatedCounter
+                    value={ledger.iOweTotal}
+                    formatter={(v) => formatINR(v)}
+                    style={[
+                      styles.duesAmount,
+                      { color: ledger.iOweTotal > 0 ? THEME.danger : THEME.textSecondary },
+                    ]}
+                  />
+                </View>
+              </View>
 
-            <View style={styles.modalBtns}>
-              <TouchableOpacity
-                style={styles.cancelBtn}
-                onPress={() => setShowFriendModal(false)}
-              >
-                <Text style={styles.cancelBtnText}>Cancel</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={styles.saveBtn} onPress={handleAddFriend}>
-                <Text style={styles.saveBtnText}>Save</Text>
-              </TouchableOpacity>
-            </View>
+              <View style={styles.roastWrap}>
+                <Text style={styles.personaRoast}>{userPersona.message}</Text>
+              </View>
+
+              {pendingDues.length > 0 && (
+                <SpringButton onPress={handleShareAllDues} style={{ marginTop: 12 }}>
+                  <View style={styles.shareAllBtn}>
+                    <Share2 size={14} color="#FFFFFF" />
+                    <Text style={styles.shareAllBtnText}>Remind All Pending</Text>
+                  </View>
+                </SpringButton>
+              )}
+            </LinearGradient>
+          </FadeSlideIn>
+        </View>
+
+        {/* ═══ Right Column (Desktop) / Main Body (Mobile): Squad List ═══ */}
+        <View style={styles.rightCol}>
+          {/* Segmented Switcher */}
+          <View style={[styles.segRow, isWide && { marginTop: 0 }]}>
+            {(['groups', 'friends'] as Tab[]).map((t) => {
+              const active = tab === t;
+              return (
+                <SpringButton
+                  key={t}
+                  onPress={() => setTab(t)}
+                  scaleTo={0.97}
+                  containerStyle={{ flex: 1 }}
+                  style={{ flex: 1 }}
+                >
+                  <View style={[styles.segBtn, active && styles.segBtnActive]}>
+                    <Text style={[styles.segText, active && styles.segTextActive]}>
+                      {t === 'groups'
+                        ? `Groups (${groups.length})`
+                        : `Friends (${friends.length})`}
+                    </Text>
+                  </View>
+                </SpringButton>
+              );
+            })}
           </View>
-        </KeyboardAvoidingView>
-      </Modal>
 
-      {/* ═══ Create Group Modal ═════════════════════ */}
-      <Modal
-        visible={showGroupModal}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setShowGroupModal(false)}
-      >
-        <KeyboardAvoidingView
-          style={styles.modalOverlay}
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        >
-          <View style={styles.modalSheet}>
-            <Text style={styles.modalTitle}>New Group</Text>
-
-            <Text style={styles.inputLabel}>Group Name *</Text>
-            <TextInput
-              style={styles.input}
-              placeholder="e.g. Goa Trip, Flatmates"
-              placeholderTextColor="#555"
-              value={groupName}
-              onChangeText={setGroupName}
-            />
-
-            <Text style={styles.inputLabel}>Select Members *</Text>
-            {friends.length === 0 ? (
-              <Text style={styles.hint}>
-                Add friends first (switch to Friends tab).
-              </Text>
-            ) : (
-              <ScrollView style={styles.memberPicker}>
-                {friends.map((f) => {
-                  const selected = selectedFriendIds.has(f.id);
-                  return (
-                    <TouchableOpacity
-                      key={f.id}
-                      style={[styles.memberRow, selected && styles.memberRowActive]}
-                      onPress={() => toggleFriendSelection(f.id)}
+          {tab === 'groups' && (
+            <>
+              <FlatList
+                data={groups}
+                keyExtractor={(item) => String(item.id)}
+                contentContainerStyle={styles.listContent}
+                ListEmptyComponent={
+                  <EmptyState
+                    icon={<Users size={24} color={THEME.primaryGlow} />}
+                    title="No groups yet"
+                    subtitle="Group flatmates or trip buddies to track shared Vice City runs."
+                    ctaLabel="Create Group"
+                    onCtaPress={openGroupModal}
+                  />
+                }
+                renderItem={({ item, index }) => (
+                  <FadeSlideIn delay={Math.min(200, index * 40)} distance={10}>
+                    <SpringButton
+                      onPress={() =>
+                        router.push(`/group/${item.id}` as `/group/${string}`)
+                      }
+                      scaleTo={0.985}
                     >
-                      <Text style={styles.checkbox}>
-                        {selected ? '☑' : '☐'}
-                      </Text>
-                      <Text style={styles.memberName}>{f.name}</Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </ScrollView>
-            )}
+                      <ViceGlassCard style={styles.card}>
+                        <AvatarBadge name={item.name} size={44} />
+                        <View style={styles.cardBody}>
+                          <Text style={styles.cardTitle} numberOfLines={1}>
+                            {item.name}
+                          </Text>
+                          <Text style={styles.cardSub} numberOfLines={1}>
+                            {item.members.length > 0
+                              ? item.members.map((m) => m.name).join(', ')
+                              : 'No members'}
+                          </Text>
+                        </View>
+                        <View style={styles.countPill}>
+                          <Text style={styles.countPillText}>{item.member_count}</Text>
+                        </View>
+                        <ChevronRight size={16} color={THEME.textMuted} />
+                      </ViceGlassCard>
+                    </SpringButton>
+                  </FadeSlideIn>
+                )}
+              />
 
-            <View style={styles.modalBtns}>
-              <TouchableOpacity
-                style={styles.cancelBtn}
-                onPress={() => setShowGroupModal(false)}
-              >
-                <Text style={styles.cancelBtnText}>Cancel</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={styles.saveBtn} onPress={handleCreateGroup}>
-                <Text style={styles.saveBtnText}>Create</Text>
-              </TouchableOpacity>
-            </View>
+              <View style={styles.fabContainer}>
+                <SpringButton onPress={openGroupModal}>
+                  <LinearGradient
+                    colors={THEME.accentGradient}
+                    start={{ x: 0, y: 0 }}
+                    end={{ x: 1, y: 0 }}
+                    style={styles.fab}
+                  >
+                    <Users size={16} color="#FFFFFF" />
+                    <Text style={styles.fabText}>New Group</Text>
+                  </LinearGradient>
+                </SpringButton>
+              </View>
+            </>
+          )}
+
+          {tab === 'friends' && (
+            <>
+              <FlatList
+                data={friends}
+                keyExtractor={(item) => String(item.id)}
+                contentContainerStyle={styles.listContent}
+                ListEmptyComponent={
+                  <EmptyState
+                    icon={<UserPlus size={24} color={THEME.primaryGlow} />}
+                    title="No friends added yet"
+                    subtitle="Add the squad once to split Zepto drops, dinners, or trips."
+                    ctaLabel="Add Friend"
+                    onCtaPress={() => {
+                      setFriendName('');
+                      setFriendPhone('');
+                      setShowFriendModal(true);
+                    }}
+                  />
+                }
+                renderItem={({ item, index }) => {
+                  const stats: FriendLedgerStats = ledgerByFriendId.get(item.id) ?? {
+                    friend_id: item.id,
+                    friend_name: item.name,
+                    phone_number: item.phone_number,
+                    owed_to_me: 0,
+                    i_owe: 0,
+                    net_balance: 0,
+                    settled_count: 0,
+                    settled_volume: 0,
+                  };
+                  const fp = evaluateFriendPersona(stats);
+                  const fpColors = toneColors(fp.tone);
+
+                  return (
+                    <FadeSlideIn delay={Math.min(200, index * 40)} distance={10}>
+                      <SpringButton
+                        onPress={() => setInspectedFriend(stats)}
+                        scaleTo={0.985}
+                      >
+                        <ViceGlassCard style={styles.card}>
+                          <AvatarBadge name={item.name} size={42} />
+                          <View style={styles.cardBody}>
+                            <Text style={styles.cardTitle}>{item.name}</Text>
+                            <Text style={styles.cardSub}>
+                              {stats.net_balance > 0.005
+                                ? `Owes you ${formatINR(stats.net_balance)}`
+                                : stats.net_balance < -0.005
+                                  ? `You owe ${formatINR(Math.abs(stats.net_balance))}`
+                                  : item.phone_number || 'Tap for status'}
+                            </Text>
+                          </View>
+                          <View
+                            style={[
+                              styles.statusPill,
+                              {
+                                backgroundColor: fpColors.bg,
+                                borderColor: fpColors.border,
+                              },
+                            ]}
+                          >
+                            <Text style={[styles.statusPillText, { color: fpColors.color }]}>
+                              {fp.badge}
+                            </Text>
+                          </View>
+                          <TouchableOpacity
+                            style={styles.deleteBtn}
+                            onPress={() => confirmDeleteFriend(item)}
+                          >
+                            <Trash2 size={16} color={THEME.danger} />
+                          </TouchableOpacity>
+                        </ViceGlassCard>
+                      </SpringButton>
+                    </FadeSlideIn>
+                  );
+                }}
+              />
+
+              <View style={styles.fabContainer}>
+                <SpringButton
+                  onPress={() => {
+                    setFriendName('');
+                    setFriendPhone('');
+                    setShowFriendModal(true);
+                  }}
+                >
+                  <LinearGradient
+                    colors={THEME.accentGradient}
+                    start={{ x: 0, y: 0 }}
+                    end={{ x: 1, y: 0 }}
+                    style={styles.fab}
+                  >
+                    <UserPlus size={16} color="#FFFFFF" />
+                    <Text style={styles.fabText}>Add Friend</Text>
+                  </LinearGradient>
+                </SpringButton>
+              </View>
+            </>
+          )}
+        </View>
+
+        {/* ═══ Friend Persona / Check Status Sheet ═══ */}
+        <Modal
+          visible={inspectedFriend !== null}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setInspectedFriend(null)}
+        >
+          <View style={styles.centerOverlay}>
+            {inspectedFriend && (() => {
+              const fp = evaluateFriendPersona(inspectedFriend);
+              const fpColors = toneColors(fp.tone);
+              return (
+                <View style={styles.inspectCard}>
+                  <TouchableOpacity
+                    style={styles.inspectClose}
+                    onPress={() => setInspectedFriend(null)}
+                  >
+                    <X size={16} color={THEME.textSecondary} />
+                  </TouchableOpacity>
+                  <AvatarBadge name={inspectedFriend.friend_name} size={60} />
+                  <Text style={styles.inspectName}>
+                    {inspectedFriend.friend_name}
+                  </Text>
+                  <View
+                    style={[
+                      styles.statusPill,
+                      {
+                        marginTop: 7,
+                        backgroundColor: fpColors.bg,
+                        borderColor: fpColors.border,
+                      },
+                    ]}
+                  >
+                    <Text style={[styles.statusPillText, { color: fpColors.color }]}>
+                      {fp.badge}
+                    </Text>
+                  </View>
+
+                  <Text style={styles.inspectRoast}>{fp.roast}</Text>
+
+                  <View style={styles.inspectStats}>
+                    <View style={styles.inspectStatBox}>
+                      <Text style={styles.inspectStatLabel}>Owes You</Text>
+                      <Text style={[styles.inspectStatVal, { color: THEME.teal }]}>
+                        {formatINR(inspectedFriend.owed_to_me)}
+                      </Text>
+                    </View>
+                    <View style={styles.inspectStatBox}>
+                      <Text style={styles.inspectStatLabel}>You Owe</Text>
+                      <Text style={[styles.inspectStatVal, { color: THEME.danger }]}>
+                        {formatINR(inspectedFriend.i_owe)}
+                      </Text>
+                    </View>
+                    <View style={styles.inspectStatBox}>
+                      <Text style={styles.inspectStatLabel}>Settled</Text>
+                      <Text style={styles.inspectStatVal}>
+                        {inspectedFriend.settled_count}x
+                      </Text>
+                    </View>
+                  </View>
+
+                  {inspectedFriend.net_balance > 0.005 && (
+                    <SpringButton
+                      onPress={async () => {
+                        const msg = `Yo ${inspectedFriend.friend_name} 💀 quick reminder — net due is ${formatINR(inspectedFriend.net_balance)} on Plutilya. Send that check! 🌴`;
+                        setInspectedFriend(null);
+                        await shareText(msg, `Remind ${inspectedFriend.friend_name}`);
+                      }}
+                      style={{ width: '100%', marginTop: 14 }}
+                    >
+                      <View style={styles.inspectShareBtn}>
+                        <Share2 size={15} color="#FFFFFF" />
+                        <Text style={styles.inspectShareText}>Send Nudge</Text>
+                      </View>
+                    </SpringButton>
+                  )}
+                </View>
+              );
+            })()}
           </View>
-        </KeyboardAvoidingView>
-      </Modal>
-    </View>
+        </Modal>
+
+        {/* ═══ Add Friend Modal ═══════════════════════ */}
+        <Modal
+          visible={showFriendModal}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setShowFriendModal(false)}
+        >
+          <KeyboardAvoidingView
+            style={styles.modalOverlay}
+            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          >
+            <View style={styles.modalSheet}>
+              <Text style={styles.modalTitle}>Add Friend</Text>
+
+              <Text style={styles.inputLabel}>NAME *</Text>
+              <TextInput
+                style={styles.input}
+                placeholder="Friend's name"
+                placeholderTextColor={THEME.textMuted}
+                value={friendName}
+                onChangeText={setFriendName}
+              />
+
+              <Text style={styles.inputLabel}>PHONE (OPTIONAL)</Text>
+              <TextInput
+                style={styles.input}
+                placeholder="e.g. 9876543210"
+                placeholderTextColor={THEME.textMuted}
+                keyboardType="phone-pad"
+                value={friendPhone}
+                onChangeText={setFriendPhone}
+              />
+
+              <View style={styles.modalBtns}>
+                <TouchableOpacity
+                  style={styles.cancelBtn}
+                  onPress={() => setShowFriendModal(false)}
+                >
+                  <Text style={styles.cancelBtnText}>Cancel</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={styles.saveBtn} onPress={handleAddFriend}>
+                  <Text style={styles.saveBtnText}>Save</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </KeyboardAvoidingView>
+        </Modal>
+
+        {/* ═══ Create Group Modal ═════════════════════ */}
+        <Modal
+          visible={showGroupModal}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setShowGroupModal(false)}
+        >
+          <KeyboardAvoidingView
+            style={styles.modalOverlay}
+            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          >
+            <View style={styles.modalSheet}>
+              <Text style={styles.modalTitle}>New Group</Text>
+
+              <Text style={styles.inputLabel}>GROUP NAME *</Text>
+              <TextInput
+                style={styles.input}
+                placeholder="e.g. Vice City Trip, Flatmates"
+                placeholderTextColor={THEME.textMuted}
+                value={groupName}
+                onChangeText={setGroupName}
+              />
+
+              <Text style={styles.inputLabel}>SELECT MEMBERS *</Text>
+              {friends.length === 0 ? (
+                <Text style={styles.hint}>
+                  Add friends first in the Friends tab.
+                </Text>
+              ) : (
+                <ScrollView style={styles.memberPicker}>
+                  {friends.map((f) => {
+                    const selected = selectedFriendIds.has(f.id);
+                    return (
+                      <TouchableOpacity
+                        key={f.id}
+                        style={[
+                          styles.memberRow,
+                          selected && styles.memberRowActive,
+                        ]}
+                        onPress={() => toggleFriendSelection(f.id)}
+                      >
+                        <AvatarBadge name={f.name} size={32} />
+                        <Text style={styles.memberName}>{f.name}</Text>
+                        <View
+                          style={[
+                            styles.checkCircle,
+                            selected && styles.checkCircleActive,
+                          ]}
+                        >
+                          {selected && (
+                            <Check size={13} color="#FFFFFF" strokeWidth={3} />
+                          )}
+                        </View>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+              )}
+
+              <View style={styles.modalBtns}>
+                <TouchableOpacity
+                  style={styles.cancelBtn}
+                  onPress={() => setShowGroupModal(false)}
+                >
+                  <Text style={styles.cancelBtnText}>Cancel</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.saveBtn}
+                  onPress={handleCreateGroup}
+                >
+                  <Text style={styles.saveBtnText}>Create</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </KeyboardAvoidingView>
+        </Modal>
+      </View>
+    </ViceScreen>
   );
 }
 
-// ─── Styles ──────────────────────────────────────────────────────────
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#0D0D0D' },
-
-  /* segmented toggle */
-  segRow: {
+  container: { flex: 1, backgroundColor: 'transparent' },
+  containerWide: {
     flexDirection: 'row',
-    margin: 16,
-    borderRadius: 12,
-    backgroundColor: '#1A1A1A',
+    padding: 18,
+    gap: 18,
+  },
+  leftCol: {
+    width: '38%',
+    minWidth: 310,
+  },
+  rightCol: {
+    flex: 1,
+  },
+
+  duesBanner: {
+    marginHorizontal: 16,
+    marginTop: 14,
+    padding: 18,
+    borderRadius: 24,
     borderWidth: 1,
-    borderColor: '#2A2A2A',
+    borderColor: THEME.borderStrong,
+    borderTopColor: THEME.borderSpecular,
     overflow: 'hidden',
   },
-  segBtn: { flex: 1, paddingVertical: 10, alignItems: 'center' },
-  segBtnActive: { backgroundColor: '#7C5CFC25' },
-  segText: { color: '#888', fontSize: 14, fontWeight: '600' },
-  segTextActive: { color: '#7C5CFC' },
-
-  /* list */
-  listContent: { paddingHorizontal: 16, paddingBottom: 80 },
-  empty: { color: '#555', fontSize: 14, textAlign: 'center', marginTop: 32 },
-
-  /* card */
-  card: {
-    backgroundColor: '#161616',
-    borderRadius: 14,
-    padding: 16,
-    marginBottom: 10,
+  duesBannerWide: {
+    marginHorizontal: 0,
+    marginTop: 0,
+  },
+  bannerTop: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 8,
+  },
+  duesLabelRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  duesLabel: {
+    color: THEME.textSecondary,
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 1.4,
+  },
+  personaBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    borderRadius: 12,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
     borderWidth: 1,
-    borderColor: '#1E1E1E',
   },
-  cardTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  cardTitle: { color: '#F5F5F5', fontSize: 16, fontWeight: '700' },
-  cardSub: { color: '#888', fontSize: 13, marginTop: 4 },
-  badge: {
-    backgroundColor: '#7C5CFC30',
+  personaBadgeText: { fontSize: 11, fontWeight: '900' },
+
+  balanceRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 16,
+    gap: 12,
+  },
+  balanceRowWide: {
+    flexDirection: 'column',
+    alignItems: 'stretch',
+    gap: 14,
+  },
+  balanceCol: { flex: 1 },
+  balanceSep: {
+    width: 1,
+    height: 36,
+    backgroundColor: 'rgba(255,255,255,0.12)',
+  },
+  balanceCaption: {
+    color: THEME.textMuted,
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 1,
+  },
+  duesAmount: {
+    ...TABULAR_NUMS,
+    fontSize: 26,
+    fontWeight: '900',
+    marginTop: 3,
+    letterSpacing: -0.6,
+  },
+  roastWrap: {
+    marginTop: 14,
+    backgroundColor: 'rgba(14, 10, 29, 0.5)',
+    borderRadius: 14,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.08)',
+  },
+  personaRoast: {
+    color: THEME.textSecondary,
+    fontSize: 12,
+    lineHeight: 18,
+    fontStyle: 'italic',
+  },
+  shareAllBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: THEME.whatsapp,
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  shareAllBtnText: { color: '#FFFFFF', fontSize: 12, fontWeight: '800' },
+
+  segRow: {
+    flexDirection: 'row',
+    marginHorizontal: 16,
+    marginTop: 12,
+    backgroundColor: THEME.surfaceGlass,
+    borderRadius: 16,
+    padding: 4,
+    borderWidth: 1,
+    borderColor: THEME.border,
+    gap: 4,
+    ...(GLASS_BLUR ?? {}),
+  },
+  segBtn: {
+    paddingVertical: 10,
+    borderRadius: 12,
+    alignItems: 'center',
+  },
+  segBtnActive: { backgroundColor: THEME.primary },
+  segText: { color: THEME.textMuted, fontSize: 13, fontWeight: '700' },
+  segTextActive: { color: '#FFFFFF', fontWeight: '800' },
+
+  listContent: { padding: 16, paddingBottom: 100 },
+
+  card: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 18,
+    padding: 14,
+    marginBottom: 10,
+    gap: 12,
+  },
+  cardBody: { flex: 1 },
+  cardTitle: { color: THEME.textPrimary, fontSize: 15, fontWeight: '800' },
+  cardSub: { color: THEME.textMuted, fontSize: 12, marginTop: 2 },
+  countPill: {
+    backgroundColor: THEME.primaryTint,
+    borderRadius: 11,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+  },
+  countPillText: {
+    ...TABULAR_NUMS,
+    color: THEME.primaryGlow,
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  statusPill: {
+    borderRadius: 11,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderWidth: 1,
+  },
+  statusPillText: { fontSize: 11, fontWeight: '800' },
+  deleteBtn: {
+    width: 34,
+    height: 34,
     borderRadius: 10,
-    paddingHorizontal: 8,
-    paddingVertical: 2,
+    backgroundColor: THEME.dangerBg,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  badgeText: { color: '#7C5CFC', fontSize: 12, fontWeight: '700' },
 
-  /* friend row */
-  friendRow: { flexDirection: 'row', alignItems: 'center' },
-  friendInfo: { flex: 1 },
-  deleteBtn: { padding: 6 },
-  deleteBtnText: { fontSize: 18 },
-
-  /* fab */
-  fab: {
+  fabContainer: {
     position: 'absolute',
+    right: 18,
     bottom: 20,
-    alignSelf: 'center',
-    backgroundColor: '#7C5CFC',
-    borderRadius: 28,
-    paddingHorizontal: 24,
-    paddingVertical: 14,
-    elevation: 6,
-    shadowColor: '#7C5CFC',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.35,
-    shadowRadius: 8,
   },
-  fabText: { color: '#FFF', fontSize: 15, fontWeight: '700' },
+  fab: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 20,
+    paddingVertical: 14,
+    borderRadius: 28,
+    elevation: 6,
+  },
+  fabText: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' },
 
-  /* modal */
+  /* Friend Inspect Sheet */
+  centerOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(6, 4, 14, 0.82)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 20,
+  },
+  inspectCard: {
+    width: '100%',
+    maxWidth: 420,
+    backgroundColor: THEME.surface,
+    borderRadius: 24,
+    padding: 24,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: THEME.borderStrong,
+    borderTopColor: THEME.borderSpecular,
+  },
+  inspectClose: {
+    position: 'absolute',
+    top: 14,
+    right: 14,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: THEME.surfaceElevated,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  inspectName: {
+    color: THEME.textPrimary,
+    fontSize: 21,
+    fontWeight: '900',
+    marginTop: 12,
+  },
+  inspectRoast: {
+    color: THEME.textSecondary,
+    fontSize: 13,
+    lineHeight: 20,
+    textAlign: 'center',
+    marginTop: 12,
+    fontStyle: 'italic',
+  },
+  inspectStats: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 18,
+    width: '100%',
+  },
+  inspectStatBox: {
+    flex: 1,
+    backgroundColor: THEME.surfaceElevated,
+    borderRadius: 14,
+    padding: 11,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: THEME.border,
+  },
+  inspectStatLabel: { color: THEME.textMuted, fontSize: 10, fontWeight: '700' },
+  inspectStatVal: {
+    ...TABULAR_NUMS,
+    color: THEME.textPrimary,
+    fontSize: 14,
+    fontWeight: '900',
+    marginTop: 4,
+  },
+  inspectShareBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: THEME.whatsapp,
+    borderRadius: 14,
+    paddingVertical: 13,
+  },
+  inspectShareText: { color: '#FFFFFF', fontSize: 13, fontWeight: '800' },
+
+  /* Modals */
   modalOverlay: {
     flex: 1,
-    justifyContent: 'flex-end',
-    backgroundColor: 'rgba(0,0,0,0.6)',
+    backgroundColor: 'rgba(6, 4, 14, 0.82)',
+    justifyContent: 'center',
+    paddingHorizontal: 18,
   },
   modalSheet: {
-    backgroundColor: '#1A1A1A',
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    padding: 24,
-    paddingBottom: 36,
+    backgroundColor: THEME.surface,
+    borderRadius: 24,
+    padding: 20,
+    maxWidth: 480,
+    width: '100%',
+    alignSelf: 'center',
+    borderWidth: 1,
+    borderColor: THEME.borderStrong,
+    borderTopColor: THEME.borderSpecular,
   },
-  modalTitle: { color: '#F5F5F5', fontSize: 20, fontWeight: '800', marginBottom: 16 },
-
-  inputLabel: { color: '#AAA', fontSize: 13, fontWeight: '600', marginTop: 12, marginBottom: 6 },
+  modalTitle: {
+    color: THEME.textPrimary,
+    fontSize: 19,
+    fontWeight: '900',
+    marginBottom: 8,
+  },
+  inputLabel: {
+    color: THEME.textMuted,
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 1,
+    marginTop: 12,
+    marginBottom: 6,
+  },
   input: {
-    backgroundColor: '#252525',
-    color: '#F5F5F5',
-    borderRadius: 10,
+    backgroundColor: THEME.surfaceElevated,
+    borderRadius: 12,
     paddingHorizontal: 14,
     paddingVertical: 12,
-    fontSize: 15,
+    color: THEME.textPrimary,
+    fontSize: 14,
     borderWidth: 1,
-    borderColor: '#333',
+    borderColor: THEME.border,
   },
-
-  hint: { color: '#666', fontSize: 13, marginTop: 4 },
-
-  memberPicker: { maxHeight: 200, marginTop: 4 },
+  hint: { color: THEME.textMuted, fontSize: 13, paddingVertical: 10 },
+  memberPicker: { maxHeight: 200 },
   memberRow: {
     flexDirection: 'row',
     alignItems: 'center',
     paddingVertical: 10,
     paddingHorizontal: 8,
-    borderRadius: 8,
-    marginBottom: 4,
-  },
-  memberRowActive: { backgroundColor: '#7C5CFC15' },
-  checkbox: { color: '#7C5CFC', fontSize: 20, marginRight: 10 },
-  memberName: { color: '#F5F5F5', fontSize: 15 },
-
-  modalBtns: { flexDirection: 'row', marginTop: 20, gap: 12 },
-  cancelBtn: {
-    flex: 1,
-    paddingVertical: 13,
     borderRadius: 12,
-    borderWidth: 1,
-    borderColor: '#333',
-    alignItems: 'center',
-  },
-  cancelBtnText: { color: '#888', fontSize: 15, fontWeight: '600' },
-  saveBtn: {
-    flex: 1,
-    paddingVertical: 13,
-    borderRadius: 12,
-    backgroundColor: '#7C5CFC',
-    alignItems: 'center',
-  },
-  saveBtnText: { color: '#FFF', fontSize: 15, fontWeight: '700' },
-
-  /* total pending dues banner */
-  duesBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: '#161616',
-    marginHorizontal: 16,
-    marginTop: 14,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: '#7C5CFC40',
     gap: 10,
   },
-  duesInfo: { flex: 1 },
-  duesLabel: { color: '#AAA', fontSize: 12, fontWeight: '600' },
-  duesAmount: { color: '#4ECDC4', fontSize: 16, fontWeight: '800', marginTop: 2 },
-  shareAllBtn: {
-    backgroundColor: '#7C5CFC',
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
+  memberRowActive: { backgroundColor: THEME.primaryTint },
+  memberName: {
+    flex: 1,
+    color: THEME.textPrimary,
+    fontSize: 14,
+    fontWeight: '600',
   },
-  shareAllBtnText: { color: '#FFF', fontSize: 12, fontWeight: '700' },
+  checkCircle: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    borderWidth: 1.5,
+    borderColor: THEME.textMuted,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  checkCircleActive: {
+    backgroundColor: THEME.primary,
+    borderColor: THEME.primary,
+  },
+  modalBtns: { flexDirection: 'row', gap: 10, marginTop: 18 },
+  cancelBtn: {
+    flex: 1,
+    backgroundColor: THEME.surfaceElevated,
+    borderRadius: 12,
+    paddingVertical: 13,
+    alignItems: 'center',
+  },
+  cancelBtnText: { color: THEME.textSecondary, fontSize: 14, fontWeight: '700' },
+  saveBtn: {
+    flex: 1,
+    backgroundColor: THEME.primary,
+    borderRadius: 12,
+    paddingVertical: 13,
+    alignItems: 'center',
+  },
+  saveBtnText: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' },
 });

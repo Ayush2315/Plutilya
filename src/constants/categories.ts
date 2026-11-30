@@ -7,10 +7,10 @@ export interface CategoryDef {
 }
 
 export const CATEGORIES: CategoryDef[] = [
-  { key: 'food',          label: 'Food',          icon: '🍔', color: '#FF6B6B' },
-  { key: 'shopping',      label: 'Shopping',      icon: '🛒', color: '#4ECDC4' },
-  { key: 'travel',        label: 'Travel',        icon: '🚗', color: '#FFD93D' },
-  { key: 'miscellaneous', label: 'Miscellaneous', icon: '📦', color: '#7C5CFC' },
+  { key: 'food',          label: 'Food',          icon: '🍔', color: '#FBBF24' },
+  { key: 'shopping',      label: 'Shopping',      icon: '🛒', color: '#F472B6' },
+  { key: 'travel',        label: 'Travel',        icon: '🚗', color: '#2DD4BF' },
+  { key: 'miscellaneous', label: 'Miscellaneous', icon: '📦', color: '#A78BFA' },
 ];
 
 export const CATEGORY_MAP: Record<string, CategoryDef> = Object.fromEntries(

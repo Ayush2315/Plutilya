@@ -1,24 +1,60 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import {
-  View, Text, TouchableOpacity, ScrollView, Switch, Alert, StyleSheet,
+  View,
+  Text,
+  TouchableOpacity,
+  ScrollView,
+  Switch,
+  Alert,
+  Platform,
+  StyleSheet,
 } from 'react-native';
 import { useLocalSearchParams, useRouter, useFocusEffect } from 'expo-router';
-import { getExpenseById, getItemsByExpenseId } from '../../src/db/itemsRepo';
-import { getAllFriends } from '../../src/db/groupsRepo';
-import { getAllGroupsWithMembers, type GroupWithMembers } from '../../src/db/groupsRepo';
-import { ensureExpenseItems, saveExpenseSplits, type SplitInput } from '../../src/db/splitsRepo';
+import { LinearGradient } from 'expo-linear-gradient';
 import {
-  calculateItemizedSplit,
+  Plus,
+  Minus,
+  Check,
+  Users,
+  Scale,
+  AlertTriangle,
+} from 'lucide-react-native';
+import { getExpenseById } from '../../src/db/itemsRepo';
+import {
+  getAllFriends,
+  getAllGroupsWithMembers,
+  type GroupWithMembers,
+} from '../../src/db/groupsRepo';
+import {
+  ensureExpenseItems,
+  getExistingSplitBootstrap,
+  saveExpenseSplits,
+  type SplitInput,
+} from '../../src/db/splitsRepo';
+import {
+  calculateItemizedSplitDetailed,
   type SplitItem,
   type SplitParticipant,
   type SplitAssignments,
-  type ParticipantResult,
 } from '../../src/services/splitEngine';
+import { recordAppCheckinAndEvaluate } from '../../src/services/achievementsEngine';
+import { useViceFeedback } from '../../src/context/ViceFeedbackContext';
+import { showNotice } from '../../src/utils/dialogs';
 import type { Expense, Friend } from '../../src/types/models';
+import { THEME, TABULAR_NUMS, formatINR } from '../../src/theme/theme';
+import { AvatarBadge } from '../../src/components/ui/AvatarBadge';
+import { ViceCardArt, ViceGlassCard, ViceScreen } from '../../src/components/ui/ViceArt';
+import {
+  AnimatedBar,
+  FadeSlideIn,
+  ShimmerSweep,
+  SpringButton,
+} from '../../src/components/ui/Motion';
 
 export default function SplitExpenseScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
+  const { celebrateSecrets } = useViceFeedback();
   const expenseId = Number(id);
 
   const [expense, setExpense] = useState<Expense | null>(null);
@@ -26,64 +62,90 @@ export default function SplitExpenseScreen() {
   const [friends, setFriends] = useState<Friend[]>([]);
   const [groups, setGroups] = useState<GroupWithMembers[]>([]);
 
-  // Participant selection
   const [includeMe, setIncludeMe] = useState(true);
-  const [selectedFriendIds, setSelectedFriendIds] = useState<Set<number>>(new Set());
-
-  // Assignments: itemId -> participantKey -> qty
+  const [selectedFriendIds, setSelectedFriendIds] = useState<Set<number>>(
+    new Set(),
+  );
   const [assignments, setAssignments] = useState<SplitAssignments>({});
-
-  // Results
-  const [results, setResults] = useState<ParticipantResult[]>([]);
   const [saving, setSaving] = useState(false);
+  const hasCustomizedSingleRef = useRef(false);
 
   useFocusEffect(
     useCallback(() => {
       (async () => {
-        const [exp, allF, allG] = await Promise.all([
+        hasCustomizedSingleRef.current = false;
+        const [exp, allF, allG, ensured, existing] = await Promise.all([
           getExpenseById(expenseId),
           getAllFriends(),
           getAllGroupsWithMembers(),
+          ensureExpenseItems(expenseId),
+          getExistingSplitBootstrap(expenseId),
         ]);
         setExpense(exp);
         setFriends(allF);
         setGroups(allG);
-
-        // Ensure items exist (synthetic for non-itemized)
-        const ensured = await ensureExpenseItems(expenseId);
         setItems(ensured);
+
+        if (existing.friendIds.length > 0) {
+          hasCustomizedSingleRef.current = true;
+          setSelectedFriendIds(new Set(existing.friendIds));
+          setAssignments(existing.assignments);
+        } else if (exp?.paid_by_friend_id) {
+          setSelectedFriendIds(new Set([exp.paid_by_friend_id]));
+        }
       })();
     }, [expenseId]),
   );
 
-  // Build participants list
-  const participants: SplitParticipant[] = [];
-  if (includeMe) participants.push({ id: 'ME', name: 'Me' });
-  for (const fid of selectedFriendIds) {
-    const f = friends.find((fr) => fr.id === fid);
-    if (f) participants.push({ id: f.id, name: f.name });
-  }
-
-  // Recalculate whenever inputs change
-  useEffect(() => {
-    if (!expense || items.length === 0 || participants.length === 0) {
-      setResults([]);
-      return;
+  const participants: SplitParticipant[] = useMemo(() => {
+    const list: SplitParticipant[] = [];
+    if (includeMe) list.push({ id: 'ME', name: 'Me' });
+    for (const fid of selectedFriendIds) {
+      const f = friends.find((fr) => fr.id === fid);
+      if (f) list.push({ id: f.id, name: f.name });
     }
-    const r = calculateItemizedSplit({
+    return list;
+  }, [friends, includeMe, selectedFriendIds]);
+
+  // For single-item non-itemized bills, keep equal 1:1 weights synced across newly selected
+  // participants until the user manually customizes steppers.
+  useEffect(() => {
+    if (items.length === 1 && participants.length > 0 && !hasCustomizedSingleRef.current) {
+      const single = items[0];
+      const equalMap: Record<string, number> = {};
+      for (const p of participants) equalMap[String(p.id)] = 1;
+      setAssignments((prev) => {
+        const cur = prev[single.id] ?? {};
+        const curKeys = Object.keys(cur);
+        const eqKeys = Object.keys(equalMap);
+        if (
+          curKeys.length === eqKeys.length &&
+          eqKeys.every((k) => cur[k] === 1)
+        ) {
+          return prev;
+        }
+        return { ...prev, [single.id]: equalMap };
+      });
+    }
+  }, [items, participants]);
+
+  const splitSummary = useMemo(() => {
+    if (!expense || items.length === 0 || participants.length === 0) {
+      return null;
+    }
+    return calculateItemizedSplitDetailed({
       expenseTotal: expense.amount,
       items,
       participants,
       assignments,
     });
-    setResults(r);
-  }, [expense, items, participants.length, includeMe, selectedFriendIds, assignments]);
+  }, [assignments, expense, items, participants]);
 
-  // ── Helpers ──────────────────────────────────
   function toggleFriend(fid: number) {
     setSelectedFriendIds((prev) => {
       const next = new Set(prev);
-      if (next.has(fid)) next.delete(fid); else next.add(fid);
+      if (next.has(fid)) next.delete(fid);
+      else next.add(fid);
       return next;
     });
   }
@@ -97,6 +159,7 @@ export default function SplitExpenseScreen() {
   }
 
   function setAssign(itemId: number, pKey: string, qty: number) {
+    hasCustomizedSingleRef.current = true;
     setAssignments((prev) => ({
       ...prev,
       [itemId]: { ...(prev[itemId] ?? {}), [pKey]: Math.max(0, qty) },
@@ -109,51 +172,132 @@ export default function SplitExpenseScreen() {
 
   function splitItemEqually(itemId: number) {
     if (participants.length === 0) return;
-    const item = items.find((i) => i.id === itemId);
-    if (!item) return;
     const newAssign: Record<string, number> = {};
     for (const p of participants) newAssign[String(p.id)] = 1;
     setAssignments((prev) => ({ ...prev, [itemId]: newAssign }));
   }
 
-  // ── Save ─────────────────────────────────────
+  function autoSplitRemaining() {
+    if (participants.length === 0) return;
+    const next: SplitAssignments = { ...assignments };
+    for (const item of items) {
+      const current = next[item.id] ?? {};
+      const sumW = Object.values(current).reduce((s, v) => s + v, 0);
+      if (sumW <= 0) {
+        const eq: Record<string, number> = {};
+        for (const p of participants) eq[String(p.id)] = 1;
+        next[item.id] = eq;
+      }
+    }
+    setAssignments(next);
+  }
+
   async function handleSave() {
-    if (results.length === 0) { Alert.alert('No split calculated'); return; }
+    if (!expense || !splitSummary || splitSummary.results.length === 0) {
+      showNotice('Nothing to Save', 'Select at least one participant.');
+      return;
+    }
+    if (!splitSummary.isBalanced) {
+      showNotice(
+        'Unassigned Items',
+        `₹${splitSummary.unassignedItemsTotal.toFixed(2)} of items are unassigned. Assign all items or tap "Auto-Split Remaining" so totals match strictly.`,
+      );
+      return;
+    }
+
     setSaving(true);
     try {
       const splitInputs: SplitInput[] = [];
-      for (const r of results) {
-        if (r.participantId === 'ME') continue; // Don't save ME rows
-        for (const bd of r.itemBreakdown) {
-          const item = items.find((i) => i.item_name === bd.item_name);
-          if (item) {
+      const paidByFriendId = expense.paid_by_friend_id ?? null;
+
+      if (paidByFriendId) {
+        // Friend paid this bill: store what YOU ('ME') owe that friend
+        const meResult = splitSummary.results.find((r) => r.participantId === 'ME');
+        if (meResult && meResult.finalTotal > 0) {
+          if (meResult.itemBreakdown.length > 0) {
+            const targetPaise = Math.round(meResult.finalTotal * 100);
+            let runningPaise = 0;
+            meResult.itemBreakdown.forEach((bd, idx) => {
+              const isLast = idx === meResult.itemBreakdown.length - 1;
+              const rawPaise = isLast
+                ? targetPaise - runningPaise
+                : Math.round(
+                    (bd.amount + meResult.extraFeeShare / meResult.itemBreakdown.length) *
+                      100,
+                  );
+              runningPaise += rawPaise;
+              splitInputs.push({
+                expense_item_id: bd.itemId,
+                friend_id: paidByFriendId,
+                share_quantity: bd.shareQty,
+                share_amount: Math.max(0, rawPaise) / 100,
+                direction: 'i_owe',
+              });
+            });
+          } else if (items.length > 0) {
             splitInputs.push({
-              expense_item_id: item.id,
-              friend_id: r.participantId as number,
-              share_quantity: bd.shareQty,
-              share_amount: bd.amount + (r.itemBreakdown.length > 0
-                ? (r.extraFeeShare / r.itemBreakdown.length)
-                : 0),
+              expense_item_id: items[0].id,
+              friend_id: paidByFriendId,
+              share_quantity: 1,
+              share_amount: meResult.finalTotal,
+              direction: 'i_owe',
             });
           }
         }
-        // If no item breakdown but has a final total (equal split of non-itemized)
-        if (r.itemBreakdown.length === 0 && r.finalTotal > 0 && items.length > 0) {
-          splitInputs.push({
-            expense_item_id: items[0].id,
-            friend_id: r.participantId as number,
-            share_quantity: 1,
-            share_amount: r.finalTotal,
-          });
+      } else {
+        // You paid this bill: store exact paise-balanced rows for each friend
+        for (const r of splitSummary.results) {
+          if (r.participantId === 'ME' || r.finalTotal <= 0) continue;
+          const targetPaise = Math.round(r.finalTotal * 100);
+
+          if (r.itemBreakdown.length > 0) {
+            let runningPaise = 0;
+            const subTotal = r.itemSubtotal;
+            r.itemBreakdown.forEach((bd, idx) => {
+              const isLast = idx === r.itemBreakdown.length - 1;
+              let rowPaise: number;
+              if (isLast) {
+                rowPaise = targetPaise - runningPaise;
+              } else {
+                const ratio =
+                  subTotal > 0 ? bd.amount / subTotal : 1 / r.itemBreakdown.length;
+                rowPaise = Math.round(targetPaise * ratio);
+                runningPaise += rowPaise;
+              }
+              splitInputs.push({
+                expense_item_id: bd.itemId,
+                friend_id: r.participantId as number,
+                share_quantity: bd.shareQty,
+                share_amount: Math.max(0, rowPaise) / 100,
+                direction: 'owed_to_me',
+              });
+            });
+          } else if (items.length > 0) {
+            splitInputs.push({
+              expense_item_id: items[0].id,
+              friend_id: r.participantId as number,
+              share_quantity: 1,
+              share_amount: targetPaise / 100,
+              direction: 'owed_to_me',
+            });
+          }
         }
       }
 
       await saveExpenseSplits(expenseId, splitInputs);
-      Alert.alert('✅ Split Saved!', '', [
-        { text: 'OK', onPress: () => router.back() },
-      ]);
+      const unlocked = await recordAppCheckinAndEvaluate();
+      if (unlocked.length > 0) celebrateSecrets(unlocked);
+
+      if (Platform.OS === 'web') {
+        showNotice('Split Saved', 'Exact shares recorded to Plutilya.');
+        router.back();
+      } else {
+        Alert.alert('✅ Split Saved!', '', [
+          { text: 'OK', onPress: () => router.back() },
+        ]);
+      }
     } catch (e: unknown) {
-      Alert.alert('Error', e instanceof Error ? e.message : 'Unknown');
+      showNotice('Error', e instanceof Error ? e.message : 'Unknown error');
     } finally {
       setSaving(false);
     }
@@ -161,84 +305,198 @@ export default function SplitExpenseScreen() {
 
   if (!expense) {
     return (
-      <View style={styles.center}>
-        <Text style={styles.muted}>Loading…</Text>
-      </View>
+      <ViceScreen>
+        <View style={styles.center}>
+          <Text style={styles.muted}>Loading…</Text>
+        </View>
+      </ViceScreen>
     );
   }
 
+  const results = splitSummary?.results ?? [];
+  const hasFriends = selectedFriendIds.size > 0;
+  const hasBalanced = splitSummary?.isBalanced ?? false;
+  const payerLabel = expense.paid_by_friend_id
+    ? friends.find((f) => f.id === expense.paid_by_friend_id)?.name ?? 'Friend'
+    : 'You';
+
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-      {/* ── Header ──────────────────────────────── */}
-      <Text style={styles.title}>Split: {expense.merchant}</Text>
-      <Text style={styles.subtitle}>₹{expense.amount.toFixed(2)}</Text>
+    <ViceScreen>
+      <ScrollView
+        style={styles.container}
+        contentContainerStyle={styles.content}
+        keyboardShouldPersistTaps="handled"
+      >
+      {/* ── Stepped Progress Header ─────────────── */}
+      <View style={styles.stepBar}>
+        <StepPill num="1" label="People" active done={hasFriends} />
+        <View style={styles.stepArrow} />
+        <StepPill
+          num="2"
+          label="Items"
+          active={participants.length > 0}
+          done={hasBalanced}
+        />
+        <View style={styles.stepArrow} />
+        <StepPill
+          num="3"
+          label="Review"
+          active={results.length > 0 && hasBalanced}
+          done={false}
+        />
+      </View>
+
+      {/* ── Expense Hero ────────────────────────── */}
+      <FadeSlideIn delay={0}>
+        <LinearGradient
+          colors={THEME.heroGradient}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 1 }}
+          style={styles.heroCard}
+        >
+          <ViceCardArt />
+          <ShimmerSweep />
+          <Text style={styles.title} numberOfLines={1}>
+            {expense.merchant}
+          </Text>
+          <Text style={styles.subtitle}>{formatINR(expense.amount)}</Text>
+          <Text style={styles.payerHint}>Paid by {payerLabel}</Text>
+        </LinearGradient>
+      </FadeSlideIn>
 
       {/* ── Step 1: Participants ────────────────── */}
       <Text style={styles.sectionTitle}>1. Select Participants</Text>
 
-      <View style={styles.meRow}>
-        <Text style={styles.meLabel}>🙋 Include Me</Text>
-        <Switch value={includeMe} onValueChange={setIncludeMe}
-          trackColor={{ false: '#333', true: '#7C5CFC60' }} thumbColor={includeMe ? '#7C5CFC' : '#888'} />
+      <View style={styles.meCard}>
+        <View style={styles.meLeft}>
+          <AvatarBadge name="Me" size={32} />
+          <Text style={styles.meLabel}>Include Me in split</Text>
+        </View>
+        <Switch
+          value={includeMe}
+          onValueChange={setIncludeMe}
+          trackColor={{ false: '#2A2A35', true: 'rgba(244,114,182,0.45)' }}
+          thumbColor={includeMe ? THEME.primaryGlow : '#888'}
+        />
       </View>
 
-      {/* Quick-pick groups */}
       {groups.length > 0 && (
         <>
-          <Text style={styles.miniLabel}>Quick-pick Group</Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 8 }}>
+          <Text style={styles.miniLabel}>QUICK-PICK GROUP</Text>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={{ marginBottom: 10 }}
+          >
             {groups.map((g) => (
-              <TouchableOpacity key={g.id} style={styles.groupChip} onPress={() => selectGroup(g)}>
-                <Text style={styles.groupChipText}>{g.name} ({g.member_count})</Text>
+              <TouchableOpacity
+                key={g.id}
+                style={styles.groupChip}
+                onPress={() => selectGroup(g)}
+              >
+                <Users size={13} color={THEME.primaryGlow} />
+                <Text style={styles.groupChipText}>
+                  {g.name} ({g.member_count})
+                </Text>
               </TouchableOpacity>
             ))}
           </ScrollView>
         </>
       )}
 
-      {/* Individual friends */}
-      <Text style={styles.miniLabel}>Friends</Text>
+      <Text style={styles.miniLabel}>FRIENDS</Text>
       <View style={styles.friendsGrid}>
         {friends.map((f) => {
           const sel = selectedFriendIds.has(f.id);
           return (
-            <TouchableOpacity key={f.id} style={[styles.friendChip, sel && styles.friendChipActive]}
-              onPress={() => toggleFriend(f.id)}>
-              <Text style={[styles.friendChipText, sel && styles.friendChipTextActive]}>
-                {sel ? '☑ ' : '☐ '}{f.name}
+            <TouchableOpacity
+              key={f.id}
+              style={[styles.friendChip, sel && styles.friendChipActive]}
+              onPress={() => toggleFriend(f.id)}
+              activeOpacity={0.78}
+            >
+              <AvatarBadge name={f.name} size={24} />
+              <Text
+                style={[styles.friendChipText, sel && styles.friendChipTextActive]}
+              >
+                {f.name}
               </Text>
+              {sel && <Check size={13} color={THEME.primaryGlow} strokeWidth={3} />}
             </TouchableOpacity>
           );
         })}
-        {friends.length === 0 && <Text style={styles.muted}>Add friends in Groups tab first.</Text>}
+        {friends.length === 0 && (
+          <Text style={styles.muted}>Add friends in the Groups tab first.</Text>
+        )}
       </View>
 
-      {/* ── Step 2: Assign Items ───────────────── */}
+      {/* ── Step 2: Assign Items ────────────────── */}
       {participants.length > 0 && (
         <>
-          <Text style={styles.sectionTitle}>2. Assign Items</Text>
+          <View style={styles.assignHeaderRow}>
+            <Text style={styles.sectionTitle}>2. Assign Items</Text>
+            {splitSummary && splitSummary.unassignedItemsTotal > 0.005 && (
+              <TouchableOpacity
+                style={styles.autoRemBtn}
+                onPress={autoSplitRemaining}
+              >
+                <Scale size={12} color={THEME.warning} />
+                <Text style={styles.autoRemText}>Auto-Split Remaining</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+
+          {splitSummary && splitSummary.unassignedItemsTotal > 0.005 && (
+            <View style={styles.unassignedBanner}>
+              <AlertTriangle size={14} color={THEME.warning} />
+              <Text style={styles.unassignedText}>
+                {formatINR(splitSummary.unassignedItemsTotal)} unassigned — assign
+                all items so total equals {formatINR(expense.amount)}.
+              </Text>
+            </View>
+          )}
+
           {items.map((item) => (
             <View key={item.id} style={styles.itemCard}>
               <View style={styles.itemHeader}>
-                <Text style={styles.itemName} numberOfLines={1}>{item.item_name}</Text>
-                <Text style={styles.itemTotal}>₹{(item.unit_price * item.quantity).toFixed(0)}</Text>
+                <Text style={styles.itemName} numberOfLines={1}>
+                  {item.item_name}
+                </Text>
+                <Text style={styles.itemTotal}>
+                  {formatINR(item.unit_price * item.quantity, false)}
+                </Text>
               </View>
-              <TouchableOpacity style={styles.eqBtn} onPress={() => splitItemEqually(item.id)}>
+
+              <TouchableOpacity
+                style={styles.eqBtn}
+                onPress={() => splitItemEqually(item.id)}
+              >
+                <Scale size={12} color={THEME.primaryGlow} />
                 <Text style={styles.eqBtnText}>Split Equally</Text>
               </TouchableOpacity>
+
               {participants.map((p) => {
                 const pKey = String(p.id);
                 const qty = getAssign(item.id, pKey);
                 return (
                   <View key={pKey} style={styles.assignRow}>
-                    <Text style={styles.assignName}>{p.name}</Text>
+                    <View style={styles.assignLeft}>
+                      <AvatarBadge name={p.name} size={26} />
+                      <Text style={styles.assignName}>{p.name}</Text>
+                    </View>
                     <View style={styles.stepper}>
-                      <TouchableOpacity style={styles.stepBtn} onPress={() => setAssign(item.id, pKey, qty - 1)}>
-                        <Text style={styles.stepBtnText}>−</Text>
+                      <TouchableOpacity
+                        style={styles.stepBtn}
+                        onPress={() => setAssign(item.id, pKey, qty - 1)}
+                      >
+                        <Minus size={13} color={THEME.textPrimary} />
                       </TouchableOpacity>
                       <Text style={styles.stepQty}>{qty}</Text>
-                      <TouchableOpacity style={styles.stepBtn} onPress={() => setAssign(item.id, pKey, qty + 1)}>
-                        <Text style={styles.stepBtnText}>+</Text>
+                      <TouchableOpacity
+                        style={styles.stepBtn}
+                        onPress={() => setAssign(item.id, pKey, qty + 1)}
+                      >
+                        <Plus size={13} color={THEME.textPrimary} />
                       </TouchableOpacity>
                     </View>
                   </View>
@@ -249,103 +507,377 @@ export default function SplitExpenseScreen() {
         </>
       )}
 
-      {/* ── Step 3: Summary ────────────────────── */}
+      {/* ── Step 3: Summary ─────────────────────── */}
       {results.length > 0 && (
         <>
-          <Text style={styles.sectionTitle}>3. Split Summary</Text>
-          {results.map((r) => (
-            <View key={String(r.participantId)} style={styles.summaryRow}>
-              <View style={styles.summaryLeft}>
-                <Text style={styles.summaryName}>{r.name}</Text>
-                <Text style={styles.summaryDetail}>
-                  Items ₹{r.itemSubtotal.toFixed(2)}
-                  {Math.abs(r.extraFeeShare) >= 0.01
-                    ? ` ${r.extraFeeShare > 0 ? '+' : ''}₹${r.extraFeeShare.toFixed(2)} fees`
-                    : ''}
-                </Text>
-              </View>
-              <Text style={styles.summaryTotal}>₹{r.finalTotal.toFixed(2)}</Text>
-            </View>
-          ))}
+          <Text style={styles.sectionTitle}>3. Split Review</Text>
+          {results.map((r) => {
+            const sharePct =
+              expense.amount > 0
+                ? Math.min(100, Math.round((r.finalTotal / expense.amount) * 100))
+                : 0;
+            return (
+              <ViceGlassCard key={String(r.participantId)} style={styles.summaryRow}>
+                <AvatarBadge name={r.name} size={36} />
+                <View style={styles.summaryLeft}>
+                  <View style={styles.summaryTitleRow}>
+                    <Text style={styles.summaryName}>{r.name}</Text>
+                    <Text style={styles.summaryTotal}>{formatINR(r.finalTotal)}</Text>
+                  </View>
+                  <Text style={styles.summaryDetail}>
+                    Items {formatINR(r.itemSubtotal)}
+                    {Math.abs(r.extraFeeShare) >= 0.01
+                      ? ` ${r.extraFeeShare > 0 ? '+' : '−'}${formatINR(Math.abs(r.extraFeeShare))} fees`
+                      : ''}
+                  </Text>
+                  <View style={{ marginTop: 6 }}>
+                    <AnimatedBar percent={sharePct} color={THEME.primaryGlow} height={4} />
+                  </View>
+                </View>
+              </ViceGlassCard>
+            );
+          })}
 
-          <TouchableOpacity style={[styles.saveBtn, saving && { opacity: 0.5 }]}
-            onPress={handleSave} disabled={saving}>
-            <Text style={styles.saveBtnText}>{saving ? 'Saving…' : '💾  Save Split'}</Text>
-          </TouchableOpacity>
+          <SpringButton
+            onPress={handleSave}
+            disabled={saving || !hasBalanced}
+            style={{ marginTop: 18 }}
+          >
+            <LinearGradient
+              colors={THEME.accentGradient}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 0 }}
+              style={styles.saveBtn}
+            >
+              <ShimmerSweep />
+              <Check size={17} color="#FFFFFF" strokeWidth={2.6} />
+              <Text style={styles.saveBtnText}>
+                {saving ? 'Saving…' : 'Save Split'}
+              </Text>
+            </LinearGradient>
+          </SpringButton>
         </>
       )}
-    </ScrollView>
+      </ScrollView>
+    </ViceScreen>
+  );
+}
+
+function StepPill({
+  num,
+  label,
+  active,
+  done,
+}: {
+  num: string;
+  label: string;
+  active: boolean;
+  done: boolean;
+}) {
+  return (
+    <View style={[styles.stepPill, active && styles.stepPillActive]}>
+      <View
+        style={[
+          styles.stepNumCircle,
+          done
+            ? { backgroundColor: THEME.success }
+            : active
+              ? { backgroundColor: THEME.primary }
+              : { backgroundColor: 'rgba(255,255,255,0.08)' },
+        ]}
+      >
+        <Text style={styles.stepNumText}>{done ? '✓' : num}</Text>
+      </View>
+      <Text style={[styles.stepLabel, active && { color: THEME.textPrimary }]}>
+        {label}
+      </Text>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#0D0D0D' },
-  content: { padding: 16, paddingBottom: 48 },
-  center: { flex: 1, backgroundColor: '#0D0D0D', alignItems: 'center', justifyContent: 'center' },
-  muted: { color: '#555', fontSize: 13 },
+  container: { flex: 1, backgroundColor: 'transparent' },
+  content: {
+    padding: 18,
+    paddingBottom: 48,
+    maxWidth: 780,
+    width: '100%',
+    alignSelf: 'center',
+  },
+  center: {
+    flex: 1,
+    backgroundColor: 'transparent',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  muted: { color: THEME.textMuted, fontSize: 13 },
 
-  title: { color: '#F5F5F5', fontSize: 20, fontWeight: '800' },
-  subtitle: { color: '#7C5CFC', fontSize: 28, fontWeight: '800', marginTop: 2 },
+  stepBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 14,
+  },
+  stepPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 16,
+    backgroundColor: THEME.surface,
+    borderWidth: 1,
+    borderColor: THEME.border,
+  },
+  stepPillActive: {
+    borderColor: THEME.borderStrong,
+    backgroundColor: THEME.surfaceElevated,
+  },
+  stepNumCircle: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stepNumText: { color: '#FFFFFF', fontSize: 10, fontWeight: '800' },
+  stepLabel: { color: THEME.textMuted, fontSize: 12, fontWeight: '700' },
+  stepArrow: {
+    flex: 1,
+    height: 1,
+    backgroundColor: THEME.borderStrong,
+    marginHorizontal: 6,
+  },
 
-  sectionTitle: { color: '#F5F5F5', fontSize: 16, fontWeight: '700', marginTop: 24, marginBottom: 10 },
-  miniLabel: { color: '#888', fontSize: 12, fontWeight: '600', marginTop: 8, marginBottom: 4 },
+  heroCard: {
+    borderRadius: 22,
+    padding: 20,
+    borderWidth: 1,
+    borderColor: THEME.borderStrong,
+    borderTopColor: THEME.borderSpecular,
+    alignItems: 'center',
+    overflow: 'hidden',
+  },
+  title: { color: THEME.textSecondary, fontSize: 14, fontWeight: '600' },
+  subtitle: {
+    ...TABULAR_NUMS,
+    color: THEME.textPrimary,
+    fontSize: 30,
+    fontWeight: '800',
+    marginTop: 4,
+  },
+  payerHint: {
+    color: THEME.primaryGlow,
+    fontSize: 11,
+    fontWeight: '700',
+    marginTop: 4,
+  },
 
-  meRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 8 },
-  meLabel: { color: '#F5F5F5', fontSize: 15, fontWeight: '600' },
+  sectionTitle: {
+    color: THEME.textPrimary,
+    fontSize: 15,
+    fontWeight: '700',
+    marginTop: 22,
+    marginBottom: 10,
+  },
+  miniLabel: {
+    color: THEME.textMuted,
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 0.9,
+    marginTop: 10,
+    marginBottom: 6,
+  },
+
+  meCard: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    backgroundColor: THEME.surface,
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderWidth: 1,
+    borderColor: THEME.border,
+  },
+  meLeft: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  meLabel: { color: THEME.textPrimary, fontSize: 14, fontWeight: '600' },
 
   groupChip: {
-    paddingHorizontal: 14, paddingVertical: 8, borderRadius: 16,
-    backgroundColor: '#1A1A1A', borderWidth: 1, borderColor: '#2A2A2A', marginRight: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 16,
+    backgroundColor: THEME.surface,
+    borderWidth: 1,
+    borderColor: THEME.borderStrong,
+    marginRight: 8,
   },
-  groupChipText: { color: '#AAA', fontSize: 13 },
+  groupChipText: { color: THEME.textPrimary, fontSize: 12, fontWeight: '600' },
 
   friendsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   friendChip: {
-    paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10,
-    backgroundColor: '#1A1A1A', borderWidth: 1, borderColor: '#2A2A2A',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 20,
+    backgroundColor: THEME.surface,
+    borderWidth: 1,
+    borderColor: THEME.border,
   },
-  friendChipActive: { borderColor: '#7C5CFC', backgroundColor: '#7C5CFC20' },
-  friendChipText: { color: '#AAA', fontSize: 13 },
-  friendChipTextActive: { color: '#7C5CFC', fontWeight: '600' },
+  friendChipActive: {
+    borderColor: THEME.primary,
+    backgroundColor: THEME.primaryTint,
+  },
+  friendChipText: { color: THEME.textSecondary, fontSize: 13, fontWeight: '600' },
+  friendChipTextActive: { color: THEME.textPrimary, fontWeight: '700' },
+
+  assignHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginTop: 14,
+  },
+  autoRemBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: THEME.warningBg,
+    borderWidth: 1,
+    borderColor: 'rgba(251,191,36,0.35)',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    marginTop: 12,
+  },
+  autoRemText: { color: THEME.warning, fontSize: 11, fontWeight: '700' },
+  unassignedBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: THEME.warningBg,
+    borderRadius: 12,
+    padding: 10,
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: 'rgba(251,191,36,0.3)',
+  },
+  unassignedText: {
+    flex: 1,
+    color: THEME.warning,
+    fontSize: 12,
+    fontWeight: '600',
+  },
 
   itemCard: {
-    backgroundColor: '#161616', borderRadius: 12, padding: 12,
-    marginBottom: 10, borderWidth: 1, borderColor: '#1E1E1E',
+    backgroundColor: THEME.surface,
+    borderRadius: 16,
+    padding: 14,
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: THEME.border,
   },
-  itemHeader: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 6 },
-  itemName: { color: '#F5F5F5', fontSize: 14, fontWeight: '600', flex: 1, marginRight: 8 },
-  itemTotal: { color: '#4ECDC4', fontSize: 14, fontWeight: '700' },
-
+  itemHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginBottom: 8,
+  },
+  itemName: {
+    color: THEME.textPrimary,
+    fontSize: 14,
+    fontWeight: '700',
+    flex: 1,
+    marginRight: 8,
+  },
+  itemTotal: {
+    ...TABULAR_NUMS,
+    color: THEME.success,
+    fontSize: 14,
+    fontWeight: '800',
+  },
   eqBtn: {
-    alignSelf: 'flex-start', paddingHorizontal: 10, paddingVertical: 4,
-    borderRadius: 8, backgroundColor: '#7C5CFC20', borderWidth: 1, borderColor: '#7C5CFC', marginBottom: 6,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    alignSelf: 'flex-start',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 10,
+    backgroundColor: THEME.primaryTint,
+    borderWidth: 1,
+    borderColor: 'rgba(244,114,182,0.4)',
+    marginBottom: 8,
   },
-  eqBtnText: { color: '#7C5CFC', fontSize: 11, fontWeight: '600' },
+  eqBtnText: { color: THEME.primaryGlow, fontSize: 11, fontWeight: '700' },
 
-  assignRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 6 },
-  assignName: { color: '#CCC', fontSize: 13, flex: 1 },
-
+  assignRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 6,
+  },
+  assignLeft: { flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 },
+  assignName: { color: THEME.textSecondary, fontSize: 13, fontWeight: '600' },
   stepper: { flexDirection: 'row', alignItems: 'center' },
   stepBtn: {
-    width: 28, height: 28, borderRadius: 14,
-    backgroundColor: '#252525', alignItems: 'center', justifyContent: 'center',
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: THEME.surfaceElevated,
+    borderWidth: 1,
+    borderColor: THEME.borderStrong,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  stepBtnText: { color: '#F5F5F5', fontSize: 16, fontWeight: '700' },
-  stepQty: { color: '#F5F5F5', fontSize: 15, fontWeight: '700', marginHorizontal: 10 },
+  stepQty: {
+    ...TABULAR_NUMS,
+    color: THEME.textPrimary,
+    fontSize: 14,
+    fontWeight: '700',
+    marginHorizontal: 10,
+  },
 
   summaryRow: {
-    flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
-    backgroundColor: '#161616', borderRadius: 12, padding: 14,
-    marginBottom: 8, borderWidth: 1, borderColor: '#1E1E1E',
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 16,
+    padding: 13,
+    marginBottom: 8,
+    gap: 12,
   },
   summaryLeft: { flex: 1 },
-  summaryName: { color: '#F5F5F5', fontSize: 15, fontWeight: '700' },
-  summaryDetail: { color: '#888', fontSize: 11, marginTop: 2 },
-  summaryTotal: { color: '#4ECDC4', fontSize: 18, fontWeight: '800' },
-
-  saveBtn: {
-    backgroundColor: '#7C5CFC', borderRadius: 14,
-    paddingVertical: 16, alignItems: 'center', marginTop: 20,
+  summaryTitleRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
   },
-  saveBtnText: { color: '#FFF', fontSize: 17, fontWeight: '700' },
+  summaryName: { color: THEME.textPrimary, fontSize: 14, fontWeight: '800' },
+  summaryDetail: {
+    ...TABULAR_NUMS,
+    color: THEME.textMuted,
+    fontSize: 11,
+    marginTop: 2,
+  },
+  summaryTotal: {
+    ...TABULAR_NUMS,
+    color: THEME.success,
+    fontSize: 16,
+    fontWeight: '800',
+  },
+
+  saveBtnWrap: { marginTop: 18, borderRadius: 16, overflow: 'hidden' },
+  saveBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 16,
+    borderRadius: 16,
+    overflow: 'hidden',
+  },
+  saveBtnText: { color: '#FFFFFF', fontSize: 16, fontWeight: '800' },
 });

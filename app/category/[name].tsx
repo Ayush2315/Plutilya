@@ -4,10 +4,11 @@ import {
   Text,
   TouchableOpacity,
   FlatList,
-  Alert,
   StyleSheet,
 } from 'react-native';
 import { useLocalSearchParams, useRouter, useFocusEffect } from 'expo-router';
+import { LinearGradient } from 'expo-linear-gradient';
+import { Trash2, Receipt } from 'lucide-react-native';
 import { CATEGORY_MAP } from '../../src/constants/categories';
 import {
   getExpensesByCategory,
@@ -15,12 +16,25 @@ import {
   deleteExpense,
   type AppBreakdownRow,
 } from '../../src/db/expensesRepo';
+import { confirmAction } from '../../src/utils/dialogs';
+import { formatShortDate } from '../../src/utils/dateUtils';
 import type { Expense } from '../../src/types/models';
+import {
+  THEME,
+  TABULAR_NUMS,
+  formatINR,
+  getCategoryTheme,
+} from '../../src/theme/theme';
+import { CategoryIcon } from '../../src/components/ui/CategoryIcon';
+import { EmptyState } from '../../src/components/ui/EmptyState';
+import { ViceScreen } from '../../src/components/ui/ViceArt';
 
 export default function CategoryDetailScreen() {
   const { name } = useLocalSearchParams<{ name: string }>();
   const router = useRouter();
-  const cat = CATEGORY_MAP[name ?? ''];
+  const catKey = name ?? 'miscellaneous';
+  const cat = CATEGORY_MAP[catKey];
+  const catTheme = getCategoryTheme(catKey);
 
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [appBreakdown, setAppBreakdown] = useState<AppBreakdownRow[]>([]);
@@ -42,128 +56,178 @@ export default function CategoryDetailScreen() {
   );
 
   function confirmDelete(id: number) {
-    Alert.alert('Delete expense?', 'This cannot be undone.', [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Delete',
-        style: 'destructive',
-        onPress: async () => {
-          await deleteExpense(id);
-          load();
-        },
-      },
-    ]);
+    confirmAction('Delete expense?', 'This cannot be undone.', async () => {
+      await deleteExpense(id);
+      load();
+    });
   }
 
   const total = expenses.reduce((s, e) => s + e.amount, 0);
 
   return (
-    <FlatList
-      style={styles.container}
-      contentContainerStyle={styles.content}
-      data={expenses}
-      keyExtractor={(item) => String(item.id)}
-      ListHeaderComponent={
-        <>
-          <View style={styles.header}>
-            <Text style={styles.headerIcon}>{cat?.icon ?? '📦'}</Text>
-            <Text style={[styles.headerLabel, { color: cat?.color ?? '#888' }]}>
-              {cat?.label ?? name}
-            </Text>
-            <Text style={styles.headerTotal}>₹{total.toFixed(2)}</Text>
-            <Text style={styles.headerCount}>
-              {expenses.length} transaction{expenses.length !== 1 ? 's' : ''}
-            </Text>
-          </View>
-
-          {appBreakdown.length > 0 && (
-            <>
-              <Text style={styles.sectionTitle}>Spent by App</Text>
-              {appBreakdown.map((a, i) => (
-                <View key={`app-${i}`} style={styles.appRow}>
-                  <Text style={styles.appName}>
-                    {a.app_name ?? 'No app tagged'}
-                  </Text>
-                  <Text style={styles.appTotal}>₹{a.total.toFixed(2)}</Text>
-                </View>
-              ))}
-            </>
-          )}
-
-          <Text style={styles.sectionTitle}>All Expenses</Text>
-          {expenses.length === 0 && (
-            <Text style={styles.empty}>No expenses in this category.</Text>
-          )}
-        </>
-      }
-      renderItem={({ item }) => (
-        <TouchableOpacity
-          style={styles.row}
-          activeOpacity={0.7}
-          onPress={() => router.push(`/expense/${item.id}` as `/expense/${string}`)}
-        >
-          <View style={styles.rowLeft}>
-            <Text style={styles.rowMerchant} numberOfLines={1}>
-              {item.merchant}
-            </Text>
-            <View style={styles.rowMeta}>
-              {item.app_name ? (
-                <Text style={styles.rowApp}>{item.app_name}</Text>
-              ) : null}
-              <Text style={styles.rowDate}>
-                {new Date(item.timestamp).toLocaleDateString()}
+    <ViceScreen>
+      <FlatList
+        style={styles.container}
+        contentContainerStyle={styles.content}
+        data={expenses}
+        keyExtractor={(item) => String(item.id)}
+        ListHeaderComponent={
+          <>
+            <LinearGradient
+              colors={THEME.heroGradient}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 1 }}
+              style={styles.headerCard}
+            >
+              <CategoryIcon category={catKey} size="lg" />
+              <Text style={[styles.headerLabel, { color: catTheme.color }]}>
+                {cat?.label ?? name}
               </Text>
-            </View>
-          </View>
-          <Text style={styles.rowAmount}>₹{item.amount.toFixed(2)}</Text>
+              <Text style={styles.headerTotal}>{formatINR(total)}</Text>
+              <Text style={styles.headerCount}>
+                {expenses.length} transaction{expenses.length !== 1 ? 's' : ''}
+              </Text>
+            </LinearGradient>
+
+            {appBreakdown.length > 0 && (
+              <>
+                <Text style={styles.sectionTitle}>Spent by App</Text>
+                {appBreakdown.map((a, i) => (
+                  <View key={`app-${i}`} style={styles.appRow}>
+                    <Text style={styles.appName}>
+                      {a.app_name ?? 'No app tagged'}
+                    </Text>
+                    <Text style={styles.appTotal}>{formatINR(a.total)}</Text>
+                  </View>
+                ))}
+              </>
+            )}
+
+            <Text style={styles.sectionTitle}>All Expenses</Text>
+            {expenses.length === 0 && (
+              <EmptyState
+                icon={<Receipt size={22} color={catTheme.color} />}
+                title={`No ${cat?.label ?? 'category'} spends yet`}
+                subtitle="Expenses added under this category will appear here."
+              />
+            )}
+          </>
+        }
+        renderItem={({ item }) => (
           <TouchableOpacity
-            style={styles.deleteBtn}
-            onPress={() => confirmDelete(item.id)}
+            style={styles.row}
+            activeOpacity={0.75}
+            onPress={() =>
+              router.push(`/expense/${item.id}` as `/expense/${string}`)
+            }
           >
-            <Text style={styles.deleteBtnText}>🗑</Text>
+            <View style={styles.rowLeft}>
+              <Text style={styles.rowMerchant} numberOfLines={1}>
+                {item.merchant}
+              </Text>
+              <View style={styles.rowMeta}>
+                {item.app_name ? (
+                  <View style={styles.rowAppPill}>
+                    <Text style={styles.rowApp}>{item.app_name}</Text>
+                  </View>
+                ) : null}
+                <Text style={styles.rowDate}>
+                  {formatShortDate(item.timestamp)}
+                </Text>
+              </View>
+            </View>
+            <Text style={styles.rowAmount}>{formatINR(item.amount)}</Text>
+            <TouchableOpacity
+              style={styles.deleteBtn}
+              onPress={() => confirmDelete(item.id)}
+            >
+              <Trash2 size={16} color={THEME.danger} />
+            </TouchableOpacity>
           </TouchableOpacity>
-        </TouchableOpacity>
-      )}
-    />
+        )}
+      />
+    </ViceScreen>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#0D0D0D' },
-  content: { padding: 16, paddingBottom: 32 },
+  container: { flex: 1, backgroundColor: 'transparent' },
+  content: {
+    padding: 18,
+    paddingBottom: 36,
+    maxWidth: 780,
+    width: '100%',
+    alignSelf: 'center',
+  },
 
-  header: { alignItems: 'center', paddingVertical: 16 },
-  headerIcon: { fontSize: 40 },
-  headerLabel: { fontSize: 22, fontWeight: '800', marginTop: 6 },
-  headerTotal: { color: '#F5F5F5', fontSize: 32, fontWeight: '800', marginTop: 4 },
-  headerCount: { color: '#666', fontSize: 13, marginTop: 2 },
+  headerCard: {
+    alignItems: 'center',
+    paddingVertical: 24,
+    borderRadius: 24,
+    borderWidth: 1,
+    borderColor: THEME.borderStrong,
+    borderTopColor: THEME.borderSpecular,
+    overflow: 'hidden',
+  },
+  headerLabel: { fontSize: 16, fontWeight: '800', marginTop: 10 },
+  headerTotal: {
+    ...TABULAR_NUMS,
+    color: THEME.textPrimary,
+    fontSize: 34,
+    fontWeight: '800',
+    marginTop: 4,
+  },
+  headerCount: { color: THEME.textMuted, fontSize: 12, marginTop: 3 },
 
-  sectionTitle: { color: '#F5F5F5', fontSize: 16, fontWeight: '700', marginTop: 20, marginBottom: 10 },
+  sectionTitle: {
+    color: THEME.textPrimary,
+    fontSize: 15,
+    fontWeight: '700',
+    marginTop: 22,
+    marginBottom: 10,
+  },
 
   appRow: {
-    flexDirection: 'row', justifyContent: 'space-between',
-    backgroundColor: '#161616', borderRadius: 10, padding: 12,
-    marginBottom: 6, borderWidth: 1, borderColor: '#1E1E1E',
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    backgroundColor: THEME.surface,
+    borderRadius: 12,
+    padding: 13,
+    marginBottom: 6,
+    borderWidth: 1,
+    borderColor: THEME.border,
   },
-  appName: { color: '#CCC', fontSize: 14 },
-  appTotal: { color: '#F5F5F5', fontSize: 14, fontWeight: '700' },
-
-  empty: { color: '#555', fontSize: 14, textAlign: 'center', marginTop: 8 },
+  appName: { color: THEME.textSecondary, fontSize: 13, fontWeight: '600' },
+  appTotal: { ...TABULAR_NUMS, color: THEME.textPrimary, fontSize: 14, fontWeight: '700' },
 
   row: {
-    flexDirection: 'row', alignItems: 'center',
-    backgroundColor: '#161616', borderRadius: 12, padding: 14,
-    marginBottom: 8, borderWidth: 1, borderColor: '#1E1E1E',
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: THEME.surface,
+    borderRadius: 14,
+    padding: 13,
+    marginBottom: 8,
+    borderWidth: 1,
+    borderColor: THEME.border,
+    gap: 10,
   },
   rowLeft: { flex: 1 },
-  rowMerchant: { color: '#F5F5F5', fontSize: 15, fontWeight: '600' },
-  rowMeta: { flexDirection: 'row', marginTop: 3, gap: 8 },
-  rowApp: {
-    color: '#AAA', fontSize: 11, backgroundColor: '#252525',
-    paddingHorizontal: 6, paddingVertical: 1, borderRadius: 4, overflow: 'hidden',
+  rowMerchant: { color: THEME.textPrimary, fontSize: 14, fontWeight: '700' },
+  rowMeta: { flexDirection: 'row', alignItems: 'center', marginTop: 4, gap: 8 },
+  rowAppPill: {
+    backgroundColor: THEME.surfaceElevated,
+    borderRadius: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderWidth: 1,
+    borderColor: THEME.border,
   },
-  rowDate: { color: '#555', fontSize: 11 },
-  rowAmount: { color: '#F5F5F5', fontSize: 16, fontWeight: '700', marginRight: 8 },
-  deleteBtn: { padding: 6 },
-  deleteBtnText: { fontSize: 18 },
+  rowApp: { color: THEME.textSecondary, fontSize: 10, fontWeight: '700' },
+  rowDate: { color: THEME.textMuted, fontSize: 11 },
+  rowAmount: { ...TABULAR_NUMS, color: THEME.textPrimary, fontSize: 15, fontWeight: '800' },
+  deleteBtn: {
+    padding: 8,
+    borderRadius: 10,
+    backgroundColor: THEME.dangerBg,
+  },
 });

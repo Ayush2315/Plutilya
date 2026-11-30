@@ -1,222 +1,565 @@
 import { useState, useCallback } from 'react';
-import { View, Text, TouchableOpacity, ScrollView, Share, Alert, StyleSheet } from 'react-native';
+import {
+  View,
+  Text,
+  TouchableOpacity,
+  ScrollView,
+  StyleSheet,
+} from 'react-native';
 import { useLocalSearchParams, useRouter, useFocusEffect } from 'expo-router';
+import { LinearGradient } from 'expo-linear-gradient';
+import {
+  Share2,
+  Users,
+  Check,
+  Clock,
+  Receipt,
+} from 'lucide-react-native';
 import { CATEGORY_MAP } from '../../src/constants/categories';
 import { getExpenseById, getItemsByExpenseId } from '../../src/db/itemsRepo';
-import { getSplitsByExpenseId, toggleFriendExpenseSettled, type FriendSplitSummary } from '../../src/db/splitsRepo';
-import { formatSplitShareMessage, type ParticipantResult } from '../../src/services/splitEngine';
-import type { Expense, ExpenseItem } from '../../src/types/models';
+import { getAllFriends } from '../../src/db/groupsRepo';
+import {
+  getDetailedSplitsByExpenseId,
+  getSplitsByExpenseId,
+  toggleFriendExpenseSettled,
+  type FriendSplitSummary,
+} from '../../src/db/splitsRepo';
+import { formatSplitShareMessage } from '../../src/services/splitEngine';
+import { recordAppCheckinAndEvaluate } from '../../src/services/achievementsEngine';
+import { useViceFeedback } from '../../src/context/ViceFeedbackContext';
+import { shareText } from '../../src/utils/shareText';
+import { formatFullDateTime } from '../../src/utils/dateUtils';
+import type { Expense, ExpenseItem, Friend } from '../../src/types/models';
+import {
+  THEME,
+  TABULAR_NUMS,
+  formatINR,
+  getCategoryTheme,
+} from '../../src/theme/theme';
+import { CategoryIcon } from '../../src/components/ui/CategoryIcon';
+import { AvatarBadge } from '../../src/components/ui/AvatarBadge';
+import { ViceCardArt, ViceGlassCard, ViceScreen } from '../../src/components/ui/ViceArt';
+import { FadeSlideIn, ShimmerSweep, SpringButton } from '../../src/components/ui/Motion';
+
+const SOURCE_LABELS: Record<string, string> = {
+  manual: 'Manual Entry',
+  sms: 'SMS Parser',
+  notification: 'Auto-Captured',
+  ocr: 'Bill Scan (OCR)',
+};
 
 export default function ExpenseDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
+  const { celebrateSecrets } = useViceFeedback();
   const expenseId = Number(id);
 
   const [expense, setExpense] = useState<Expense | null>(null);
   const [items, setItems] = useState<ExpenseItem[]>([]);
   const [splits, setSplits] = useState<FriendSplitSummary[]>([]);
+  const [friends, setFriends] = useState<Friend[]>([]);
 
   const load = useCallback(async () => {
     if (!id) return;
-    const [exp, itms, sp] = await Promise.all([
+    const [exp, itms, sp, allF] = await Promise.all([
       getExpenseById(expenseId),
       getItemsByExpenseId(expenseId),
       getSplitsByExpenseId(expenseId),
+      getAllFriends(),
     ]);
     setExpense(exp);
     setItems(itms);
     setSplits(sp);
+    setFriends(allF);
   }, [id, expenseId]);
 
-  useFocusEffect(useCallback(() => { load(); }, [load]));
+  useFocusEffect(
+    useCallback(() => {
+      load();
+    }, [load]),
+  );
 
-  async function handleToggleSettled(friendId: number, currentSettled: number) {
-    await toggleFriendExpenseSettled(expenseId, friendId, currentSettled === 0);
+  async function handleToggleSettled(
+    friendId: number,
+    currentSettled: number,
+  ) {
+    const nextSettled = currentSettled === 0;
+    const { createdAt } = await toggleFriendExpenseSettled(
+      expenseId,
+      friendId,
+      nextSettled,
+    );
+    if (nextSettled) {
+      const unlocked = await recordAppCheckinAndEvaluate({
+        justSettledCreatedAt: createdAt,
+      });
+      if (unlocked.length > 0) celebrateSecrets(unlocked);
+    }
     load();
   }
 
   async function handleShare() {
     if (!expense) return;
-    const fakeResults: ParticipantResult[] = splits.map((s) => ({
-      participantId: s.friend_id,
-      name: s.friend_name,
-      itemSubtotal: s.total_owed,
-      extraFeeShare: 0,
-      finalTotal: s.total_owed,
-      itemBreakdown: [],
-    }));
-    const msg = formatSplitShareMessage(expense, fakeResults);
-    await Share.share({ message: msg });
+    const detailed = await getDetailedSplitsByExpenseId(expenseId);
+    const paidByFriend = expense.paid_by_friend_id
+      ? friends.find((f) => f.id === expense.paid_by_friend_id)?.name ?? 'Friend'
+      : null;
+
+    const msg = formatSplitShareMessage(
+      {
+        merchant: expense.merchant,
+        amount: expense.amount,
+        paidByName: paidByFriend,
+      },
+      detailed,
+    );
+    await shareText(msg, `Bill Split — ${expense.merchant}`);
   }
 
   if (!expense) {
     return (
-      <View style={styles.center}>
-        <Text style={styles.muted}>Loading…</Text>
-      </View>
+      <ViceScreen>
+        <View style={styles.center}>
+          <Text style={styles.muted}>Loading…</Text>
+        </View>
+      </ViceScreen>
     );
   }
 
   const cat = CATEGORY_MAP[expense.category];
+  const catTheme = getCategoryTheme(expense.category);
   const itemsTotal = items.reduce((s, i) => s + i.unit_price * i.quantity, 0);
   const diff = expense.amount - itemsTotal;
-
-  const sourceColors: Record<string, string> = {
-    manual: '#7C5CFC', sms: '#4ECDC4', notification: '#FFD93D', ocr: '#FF6B6B',
-  };
+  const payerName = expense.paid_by_friend_id
+    ? friends.find((f) => f.id === expense.paid_by_friend_id)?.name ?? 'Friend'
+    : 'Me (You Paid)';
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
-      {/* ── Header ──────────────────────────────── */}
-      <View style={styles.header}>
-        <Text style={styles.headerIcon}>{cat?.icon ?? '📦'}</Text>
-        <Text style={styles.headerAmount}>₹{expense.amount.toFixed(2)}</Text>
-        <Text style={styles.headerMerchant}>{expense.merchant}</Text>
-      </View>
-
-      {/* ── Info rows ───────────────────────────── */}
-      <View style={styles.infoCard}>
-        <InfoRow label="Category" value={`${cat?.icon ?? ''} ${cat?.label ?? expense.category}`} accent={cat?.color} />
-        {expense.app_name && <InfoRow label="App" value={expense.app_name} />}
-        <InfoRow label="Source" value={expense.source} accent={sourceColors[expense.source]} />
-        <InfoRow label="Date" value={new Date(expense.timestamp).toLocaleString()} />
-        {expense.notes && <InfoRow label="Notes" value={expense.notes} />}
-      </View>
-
-      {/* ── Itemized Breakdown ──────────────────── */}
-      {items.length > 0 && (
-        <>
-          <Text style={styles.sectionTitle}>Itemized Breakdown</Text>
-          <View style={styles.itemCard}>
-            {items.map((item) => (
-              <View key={item.id} style={styles.itemRow}>
-                <Text style={styles.itemName} numberOfLines={1}>{item.item_name}</Text>
-                <Text style={styles.itemCalc}>{item.quantity} × ₹{item.unit_price}</Text>
-                <Text style={styles.itemSub}>= ₹{(item.unit_price * item.quantity).toFixed(0)}</Text>
+    <ViceScreen>
+      <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+        {/* ── Hero Header ─────────────────────────── */}
+        <FadeSlideIn delay={0}>
+          <LinearGradient
+            colors={THEME.heroGradient}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={styles.heroCard}
+          >
+            <ViceCardArt />
+            <ShimmerSweep />
+            <CategoryIcon category={expense.category} size="lg" />
+            <Text style={styles.headerAmount}>{formatINR(expense.amount)}</Text>
+            <Text style={styles.headerMerchant}>{expense.merchant}</Text>
+            <View style={styles.pillRow}>
+              <View style={styles.sourcePill}>
+                <Text style={styles.sourcePillText}>
+                  {SOURCE_LABELS[expense.source] ?? expense.source}
+                </Text>
               </View>
-            ))}
-            <View style={styles.totalSep} />
-            <View style={styles.totalRow}>
-              <Text style={styles.totalLabel}>Items Subtotal</Text>
-              <Text style={styles.totalValue}>₹{itemsTotal.toFixed(2)}</Text>
+              {expense.paid_by_friend_id ? (
+                <View
+                  style={[
+                    styles.sourcePill,
+                    {
+                      backgroundColor: THEME.warningBg,
+                      borderColor: 'rgba(255,209,102,0.4)',
+                    },
+                  ]}
+                >
+                  <Text style={[styles.sourcePillText, { color: THEME.warning }]}>
+                    Paid by {payerName}
+                  </Text>
+                </View>
+              ) : null}
             </View>
-            {Math.abs(diff) >= 0.01 && (
+          </LinearGradient>
+        </FadeSlideIn>
+
+        {/* ── Metadata Card ───────────────────────── */}
+        <FadeSlideIn delay={60}>
+          <ViceGlassCard style={styles.infoCard}>
+            <InfoRow
+              label="Category"
+              value={cat?.label ?? expense.category}
+              accent={catTheme.color}
+            />
+            <InfoRow label="Paid By" value={payerName} />
+            {expense.app_name && <InfoRow label="App" value={expense.app_name} />}
+            <InfoRow label="Date" value={formatFullDateTime(expense.timestamp)} />
+            {expense.notes && <InfoRow label="Notes" value={expense.notes} />}
+          </ViceGlassCard>
+        </FadeSlideIn>
+
+        {/* ── Receipt-Style Itemized Card ─────────── */}
+        {items.length > 0 && (
+          <>
+            <View style={styles.sectionHeaderRow}>
+              <Receipt size={15} color={THEME.primaryGlow} />
+              <Text style={styles.sectionTitle}>Receipt Breakdown</Text>
+            </View>
+            <View style={styles.receiptCard}>
+              {items.map((item) => (
+                <View key={item.id} style={styles.itemRow}>
+                  <Text style={styles.itemName} numberOfLines={1}>
+                    {item.item_name}
+                  </Text>
+                  <Text style={styles.itemCalc}>
+                    {item.quantity} × ₹{item.unit_price}
+                  </Text>
+                  <Text style={styles.itemSub}>
+                    {formatINR(item.unit_price * item.quantity, false)}
+                  </Text>
+                </View>
+              ))}
+
+              <View style={styles.dashedDivider} />
+
               <View style={styles.totalRow}>
-                <Text style={styles.diffLabel}>{diff > 0 ? 'Extra fees / Charges' : 'Discount'}</Text>
-                <Text style={[styles.diffValue, { color: diff > 0 ? '#FF6B6B' : '#4ECDC4' }]}>
-                  {diff > 0 ? '+' : ''}₹{diff.toFixed(2)}
-                </Text>
+                <Text style={styles.totalLabel}>Items Subtotal</Text>
+                <Text style={styles.totalValue}>{formatINR(itemsTotal)}</Text>
               </View>
-            )}
-          </View>
-        </>
-      )}
 
-      {/* ── Split Breakdown ────────────────────── */}
-      {splits.length > 0 && (
-        <>
-          <Text style={styles.sectionTitle}>Split Breakdown</Text>
-          {splits.map((s) => (
-            <View key={s.friend_id} style={styles.splitRow}>
-              <View style={styles.splitLeft}>
-                <Text style={styles.splitName}>{s.friend_name}</Text>
-                <Text style={[styles.splitStatus, { color: s.is_settled ? '#4ECDC4' : '#FF6B6B' }]}>
-                  {s.is_settled ? '✓ Settled' : '⏳ Pending'}
-                </Text>
+              {Math.abs(diff) >= 0.01 && (
+                <View style={styles.totalRow}>
+                  <Text style={styles.diffLabel}>
+                    {diff > 0 ? 'Extra Fees / Taxes' : 'Discount Applied'}
+                  </Text>
+                  <Text
+                    style={[
+                      styles.diffValue,
+                      { color: diff > 0 ? THEME.warning : THEME.success },
+                    ]}
+                  >
+                    {diff > 0 ? '+' : '−'}
+                    {formatINR(Math.abs(diff))}
+                  </Text>
+                </View>
+              )}
+
+              <View style={styles.dashedDivider} />
+
+              <View style={styles.totalRow}>
+                <Text style={styles.grandLabel}>Grand Total</Text>
+                <Text style={styles.grandValue}>{formatINR(expense.amount)}</Text>
               </View>
-              <Text style={styles.splitAmount}>₹{s.total_owed.toFixed(2)}</Text>
-              <TouchableOpacity
-                style={[styles.settleBtn, s.is_settled ? styles.settleBtnDone : undefined]}
-                onPress={() => handleToggleSettled(s.friend_id, s.is_settled)}
-              >
-                <Text style={styles.settleBtnText}>{s.is_settled ? 'Unsettle' : 'Settle'}</Text>
-              </TouchableOpacity>
             </View>
-          ))}
+          </>
+        )}
 
-          <TouchableOpacity style={styles.shareBtn} onPress={handleShare}>
-            <Text style={styles.shareBtnText}>📤  Share Bill (WhatsApp / SMS)</Text>
-          </TouchableOpacity>
+        {/* ── Split Breakdown ─────────────────────── */}
+        {splits.length > 0 && (
+          <>
+            <View style={styles.sectionHeaderRow}>
+              <Users size={15} color={THEME.primaryGlow} />
+              <Text style={styles.sectionTitle}>Split Breakdown</Text>
+            </View>
+
+            {splits.map((s) => {
+              const settled = s.is_settled === 1;
+              const iOwe = s.direction === 'i_owe';
+              return (
+                <View key={s.friend_id} style={styles.splitRow}>
+                  <AvatarBadge name={s.friend_name} size={38} />
+                  <View style={styles.splitLeft}>
+                    <Text style={styles.splitName}>
+                      {iOwe ? `You owe ${s.friend_name}` : `${s.friend_name} owes you`}
+                    </Text>
+                    <View style={styles.splitStatusRow}>
+                      {settled ? (
+                        <Check size={12} color={THEME.success} />
+                      ) : (
+                        <Clock size={12} color={iOwe ? THEME.danger : THEME.warning} />
+                      )}
+                      <Text
+                        style={[
+                          styles.splitStatus,
+                          {
+                            color: settled
+                              ? THEME.success
+                              : iOwe
+                                ? THEME.danger
+                                : THEME.warning,
+                          },
+                        ]}
+                      >
+                        {settled ? 'Settled' : iOwe ? 'Pay Up 💀' : 'Pending'}
+                      </Text>
+                    </View>
+                  </View>
+                  <Text style={styles.splitAmount}>{formatINR(s.total_owed)}</Text>
+                  <TouchableOpacity
+                    style={[
+                      styles.settleBtn,
+                      settled && styles.settleBtnDone,
+                    ]}
+                    onPress={() => handleToggleSettled(s.friend_id, s.is_settled)}
+                  >
+                    <Text
+                      style={[
+                        styles.settleBtnText,
+                        settled && { color: THEME.textSecondary },
+                      ]}
+                    >
+                      {settled ? 'Unsettle' : 'Settle'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              );
+            })}
+
+          <SpringButton onPress={handleShare} style={{ marginTop: 10 }}>
+            <View style={styles.shareBtn}>
+              <Share2 size={16} color="#FFFFFF" />
+              <Text style={styles.shareBtnText}>Share Bill (WhatsApp / SMS)</Text>
+            </View>
+          </SpringButton>
         </>
       )}
 
-      {/* ── Split button ───────────────────────── */}
-      <TouchableOpacity
-        style={styles.splitNavBtn}
-        onPress={() => router.push(`/split/${expense.id}` as `/split/${string}`)}
+      {/* ── Split Nav Button ────────────────────── */}
+      <SpringButton
+        onPress={() =>
+          router.push(`/split/${expense.id}` as `/split/${string}`)
+        }
+        style={{ marginTop: 14 }}
       >
-        <Text style={styles.splitNavBtnText}>
-          👥  {splits.length > 0 ? 'Re-Split with Friends' : 'Split with Friends'}
-        </Text>
-      </TouchableOpacity>
-    </ScrollView>
+        <View style={styles.splitNavBtn}>
+          <Users size={16} color="#FFE4F1" />
+          <Text style={styles.splitNavBtnText}>
+            {splits.length > 0 ? 'Re-Split with Friends' : 'Split with Friends'}
+          </Text>
+        </View>
+      </SpringButton>
+      </ScrollView>
+    </ViceScreen>
   );
 }
 
-function InfoRow({ label, value, accent }: { label: string; value: string; accent?: string }) {
+function InfoRow({
+  label,
+  value,
+  accent,
+}: {
+  label: string;
+  value: string;
+  accent?: string;
+}) {
   return (
     <View style={styles.infoRow}>
       <Text style={styles.infoLabel}>{label}</Text>
-      <Text style={[styles.infoValue, accent ? { color: accent } : undefined]}>{value}</Text>
+      <Text
+        style={[styles.infoValue, accent ? { color: accent } : undefined]}
+      >
+        {value}
+      </Text>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#0D0D0D' },
-  content: { padding: 16, paddingBottom: 40 },
-  center: { flex: 1, backgroundColor: '#0D0D0D', alignItems: 'center', justifyContent: 'center' },
-  muted: { color: '#555', fontSize: 14 },
+  container: { flex: 1, backgroundColor: 'transparent' },
+  content: {
+    padding: 18,
+    paddingBottom: 44,
+    maxWidth: 780,
+    width: '100%',
+    alignSelf: 'center',
+  },
+  center: {
+    flex: 1,
+    backgroundColor: 'transparent',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  muted: { color: THEME.textMuted, fontSize: 14 },
 
-  header: { alignItems: 'center', paddingVertical: 20 },
-  headerIcon: { fontSize: 40 },
-  headerAmount: { color: '#F5F5F5', fontSize: 36, fontWeight: '800', marginTop: 8 },
-  headerMerchant: { color: '#AAA', fontSize: 16, marginTop: 4 },
+  heroCard: {
+    alignItems: 'center',
+    paddingVertical: 24,
+    paddingHorizontal: 16,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: THEME.borderStrong,
+    overflow: 'hidden',
+  },
+  headerAmount: {
+    ...TABULAR_NUMS,
+    color: THEME.textPrimary,
+    fontSize: 36,
+    fontWeight: '800',
+    marginTop: 12,
+    letterSpacing: -0.6,
+  },
+  headerMerchant: {
+    color: THEME.textSecondary,
+    fontSize: 16,
+    fontWeight: '600',
+    marginTop: 4,
+  },
+  pillRow: { flexDirection: 'row', gap: 8, marginTop: 10, flexWrap: 'wrap' },
+  sourcePill: {
+    backgroundColor: THEME.primaryTint,
+    borderRadius: 14,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderWidth: 1,
+    borderColor: 'rgba(244,114,182,0.35)',
+  },
+  sourcePillText: { color: THEME.primaryGlow, fontSize: 11, fontWeight: '700' },
 
-  infoCard: { backgroundColor: '#161616', borderRadius: 14, padding: 16, borderWidth: 1, borderColor: '#1E1E1E' },
-  infoRow: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: '#1E1E1E' },
-  infoLabel: { color: '#888', fontSize: 13 },
-  infoValue: { color: '#F5F5F5', fontSize: 14, fontWeight: '600', maxWidth: '60%', textAlign: 'right' },
+  infoCard: {
+    marginTop: 14,
+    borderRadius: 18,
+    paddingHorizontal: 16,
+    paddingVertical: 6,
+  },
+  infoRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    paddingVertical: 11,
+    borderBottomWidth: 1,
+    borderBottomColor: THEME.border,
+  },
+  infoLabel: { color: THEME.textMuted, fontSize: 13 },
+  infoValue: {
+    color: THEME.textPrimary,
+    fontSize: 13,
+    fontWeight: '600',
+    maxWidth: '62%',
+    textAlign: 'right',
+  },
 
-  sectionTitle: { color: '#F5F5F5', fontSize: 16, fontWeight: '700', marginTop: 24, marginBottom: 10 },
-  itemCard: { backgroundColor: '#161616', borderRadius: 14, padding: 14, borderWidth: 1, borderColor: '#1E1E1E' },
-  itemRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: '#1E1E1E' },
-  itemName: { flex: 1, color: '#F5F5F5', fontSize: 14, marginRight: 8 },
-  itemCalc: { color: '#888', fontSize: 12, marginRight: 8 },
-  itemSub: { color: '#4ECDC4', fontSize: 14, fontWeight: '700', width: 60, textAlign: 'right' },
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 22,
+    marginBottom: 10,
+  },
+  sectionTitle: { color: THEME.textPrimary, fontSize: 15, fontWeight: '700' },
 
-  totalSep: { height: 1, backgroundColor: '#2A2A2A', marginVertical: 4 },
-  totalRow: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 6 },
-  totalLabel: { color: '#AAA', fontSize: 13, fontWeight: '600' },
-  totalValue: { color: '#F5F5F5', fontSize: 14, fontWeight: '700' },
-  diffLabel: { color: '#888', fontSize: 12 },
-  diffValue: { fontSize: 13, fontWeight: '700' },
+  receiptCard: {
+    backgroundColor: THEME.surface,
+    borderRadius: 16,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: THEME.border,
+  },
+  itemRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 8,
+  },
+  itemName: {
+    flex: 1,
+    color: THEME.textPrimary,
+    fontSize: 13,
+    fontWeight: '600',
+    marginRight: 8,
+  },
+  itemCalc: {
+    ...TABULAR_NUMS,
+    color: THEME.textMuted,
+    fontSize: 12,
+    marginRight: 10,
+  },
+  itemSub: {
+    ...TABULAR_NUMS,
+    color: THEME.textPrimary,
+    fontSize: 13,
+    fontWeight: '700',
+    width: 64,
+    textAlign: 'right',
+  },
+  dashedDivider: {
+    borderTopWidth: 1,
+    borderStyle: 'dashed',
+    borderColor: THEME.borderStrong,
+    marginVertical: 10,
+  },
+  totalRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    paddingVertical: 4,
+  },
+  totalLabel: { color: THEME.textSecondary, fontSize: 13 },
+  totalValue: {
+    ...TABULAR_NUMS,
+    color: THEME.textPrimary,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  diffLabel: { color: THEME.textMuted, fontSize: 12 },
+  diffValue: { ...TABULAR_NUMS, fontSize: 13, fontWeight: '700' },
+  grandLabel: { color: THEME.textPrimary, fontSize: 14, fontWeight: '800' },
+  grandValue: {
+    ...TABULAR_NUMS,
+    color: THEME.success,
+    fontSize: 16,
+    fontWeight: '800',
+  },
 
-  /* split breakdown */
   splitRow: {
-    flexDirection: 'row', alignItems: 'center', backgroundColor: '#161616',
-    borderRadius: 12, padding: 14, marginBottom: 8, borderWidth: 1, borderColor: '#1E1E1E',
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: THEME.surface,
+    borderRadius: 14,
+    padding: 12,
+    marginBottom: 8,
+    borderWidth: 1,
+    borderColor: THEME.border,
+    gap: 10,
   },
   splitLeft: { flex: 1 },
-  splitName: { color: '#F5F5F5', fontSize: 15, fontWeight: '600' },
-  splitStatus: { fontSize: 11, marginTop: 2 },
-  splitAmount: { color: '#F5F5F5', fontSize: 16, fontWeight: '700', marginRight: 10 },
-  settleBtn: {
-    paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8,
-    backgroundColor: '#4ECDC420', borderWidth: 1, borderColor: '#4ECDC4',
+  splitName: { color: THEME.textPrimary, fontSize: 14, fontWeight: '700' },
+  splitStatusRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginTop: 2,
   },
-  settleBtnDone: { backgroundColor: '#33333380', borderColor: '#555' },
-  settleBtnText: { color: '#4ECDC4', fontSize: 11, fontWeight: '700' },
+  splitStatus: { fontSize: 11, fontWeight: '600' },
+  splitAmount: {
+    ...TABULAR_NUMS,
+    color: THEME.textPrimary,
+    fontSize: 15,
+    fontWeight: '800',
+  },
+  settleBtn: {
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 10,
+    backgroundColor: THEME.successBg,
+    borderWidth: 1,
+    borderColor: 'rgba(45,212,191,0.35)',
+  },
+  settleBtnDone: {
+    backgroundColor: THEME.surfaceElevated,
+    borderColor: THEME.border,
+  },
+  settleBtnText: { color: THEME.success, fontSize: 11, fontWeight: '700' },
 
   shareBtn: {
-    backgroundColor: '#25D366', borderRadius: 12, paddingVertical: 14,
-    alignItems: 'center', marginTop: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: '#16A34A',
+    borderRadius: 14,
+    paddingVertical: 14,
   },
-  shareBtnText: { color: '#FFF', fontSize: 15, fontWeight: '700' },
+  shareBtnText: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' },
 
   splitNavBtn: {
-    marginTop: 20, paddingVertical: 14, borderRadius: 14,
-    borderWidth: 1.5, borderColor: '#7C5CFC', alignItems: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 14,
+    borderRadius: 14,
+    backgroundColor: 'rgba(255,95,162,0.22)',
+    borderWidth: 1,
+    borderColor: THEME.primary,
   },
-  splitNavBtnText: { color: '#7C5CFC', fontSize: 15, fontWeight: '700' },
+  splitNavBtnText: { color: '#FFE4F1', fontSize: 14, fontWeight: '800' },
 });

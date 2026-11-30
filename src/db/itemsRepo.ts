@@ -25,8 +25,8 @@ export async function saveExpenseWithItems(
   const source: ExpenseSource = expenseInput.source ?? 'manual';
 
   const expResult = await db.runAsync(
-    `INSERT INTO expenses (amount, merchant, category, app_name, source, timestamp, notes)
-     VALUES (?, ?, ?, ?, ?, datetime('now'), ?)`,
+    `INSERT INTO expenses (amount, merchant, category, app_name, source, timestamp, notes, paid_by_friend_id)
+     VALUES (?, ?, ?, ?, ?, datetime('now'), ?, ?)`,
     [
       expenseInput.amount,
       expenseInput.merchant,
@@ -34,6 +34,7 @@ export async function saveExpenseWithItems(
       expenseInput.app_name ?? null,
       source,
       expenseInput.notes ?? null,
+      expenseInput.paid_by_friend_id ?? null,
     ],
   );
   const expenseId = expResult.lastInsertRowId;

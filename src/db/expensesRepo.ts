@@ -16,6 +16,7 @@ export interface AddExpenseInput {
   app_name?: string | null;
   notes?: string | null;
   source?: ExpenseSource;
+  paid_by_friend_id?: number | null;
 }
 
 // ─── Summary row returned by getCategorySummary ──────────────────────
@@ -39,8 +40,8 @@ export async function addExpense(input: AddExpenseInput): Promise<number> {
   const db = await getDb();
   const source: ExpenseSource = input.source ?? 'manual';
   const result = await db.runAsync(
-    `INSERT INTO expenses (amount, merchant, category, app_name, source, timestamp, notes)
-     VALUES (?, ?, ?, ?, ?, datetime('now'), ?)`,
+    `INSERT INTO expenses (amount, merchant, category, app_name, source, timestamp, notes, paid_by_friend_id)
+     VALUES (?, ?, ?, ?, ?, datetime('now'), ?, ?)`,
     [
       input.amount,
       input.merchant,
@@ -48,6 +49,7 @@ export async function addExpense(input: AddExpenseInput): Promise<number> {
       input.app_name ?? null,
       source,
       input.notes ?? null,
+      input.paid_by_friend_id ?? null,
     ],
   );
   return result.lastInsertRowId;
@@ -78,6 +80,39 @@ export async function getCategorySummary(
             COUNT(*) AS count
      FROM expenses
      GROUP BY category`,
+  );
+}
+
+/** Total amount + count per category between inclusive UTC timestamps. */
+export async function getCategorySummaryForRange(
+  startUtc: string,
+  endUtc: string,
+): Promise<CategorySummaryRow[]> {
+  const db = await getDb();
+  return db.getAllAsync<CategorySummaryRow>(
+    `SELECT category,
+            COALESCE(SUM(amount), 0) AS total,
+            COUNT(*) AS count
+     FROM expenses
+     WHERE timestamp >= ? AND timestamp <= ?
+     GROUP BY category`,
+    [startUtc, endUtc],
+  );
+}
+
+/** Total amount + count per category since an ISO UTC timestamp string ('YYYY-MM-DD HH:MM:SS'). */
+export async function getCategorySummarySince(
+  sinceUtc: string,
+): Promise<CategorySummaryRow[]> {
+  const db = await getDb();
+  return db.getAllAsync<CategorySummaryRow>(
+    `SELECT category,
+            COALESCE(SUM(amount), 0) AS total,
+            COUNT(*) AS count
+     FROM expenses
+     WHERE timestamp >= ?
+     GROUP BY category`,
+    [sinceUtc],
   );
 }
 

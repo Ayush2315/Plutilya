@@ -1,6 +1,8 @@
 // ─── Expense Source ──────────────────────────────────────────────────
 export type ExpenseSource = 'sms' | 'notification' | 'ocr' | 'manual';
 
+export type SplitDirection = 'owed_to_me' | 'i_owe';
+
 // ─── Expenses ────────────────────────────────────────────────────────
 export interface Expense {
   id: number;
@@ -9,8 +11,9 @@ export interface Expense {
   app_name: string | null;
   category: string;
   source: ExpenseSource;
-  timestamp: string; // ISO 8601
+  timestamp: string; // UTC 'YYYY-MM-DD HH:MM:SS' or ISO 8601
   notes: string | null;
+  paid_by_friend_id?: number | null;
 }
 
 // ─── Expense Items (line items on a receipt) ─────────────────────────
@@ -50,4 +53,7 @@ export interface ItemSplit {
   share_quantity: number;
   share_amount: number;
   is_settled: boolean; // stored as INTEGER 0/1 in SQLite
+  direction?: SplitDirection;
+  created_at?: string | null;
+  settled_at?: string | null;
 }

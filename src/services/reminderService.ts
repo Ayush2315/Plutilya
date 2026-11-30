@@ -8,17 +8,22 @@ export type ReminderCadence = 'off' | 'daily' | 'weekly' | 'biweekly';
 export const DUE_REMINDER_CADENCE_KEY = 'due_reminder_cadence';
 const REMINDER_CHANNEL_ID = 'due-reminders';
 
-// Display local notifications even while the app is open in the foreground.
-Notifications.setNotificationHandler({
-  handleNotification: async () => ({
-    shouldShowBanner: true,
-    shouldShowList: true,
-    shouldPlaySound: true,
-    shouldSetBadge: false,
-  }),
-});
+// Display local notifications even while the app is open in the foreground (native only).
+if (Platform.OS !== 'web') {
+  Notifications.setNotificationHandler({
+    handleNotification: async () => ({
+      shouldShowBanner: true,
+      shouldShowList: true,
+      shouldPlaySound: true,
+      shouldSetBadge: false,
+    }),
+  });
+}
 
 async function ensurePermissionsAndChannel(): Promise<void> {
+  if (Platform.OS === 'web') {
+    throw new Error('Scheduled reminders are available on the Android APK.');
+  }
   const existing = await Notifications.getPermissionsAsync();
   let finalStatus = existing.status;
 
@@ -44,6 +49,7 @@ async function ensurePermissionsAndChannel(): Promise<void> {
 
 /** Read the saved due reminder cadence from app_settings (defaults to 'off'). */
 export async function getSavedDueReminderCadence(): Promise<ReminderCadence> {
+  if (Platform.OS === 'web') return 'off';
   const val = await getSetting(DUE_REMINDER_CADENCE_KEY);
   if (val === 'daily' || val === 'weekly' || val === 'biweekly' || val === 'off') {
     return val;
@@ -58,6 +64,9 @@ export async function getSavedDueReminderCadence(): Promise<ReminderCadence> {
 export async function configureDueReminder(
   cadence: ReminderCadence,
 ): Promise<void> {
+  if (Platform.OS === 'web') {
+    throw new Error('Scheduled reminders are available on the Android APK.');
+  }
   await Notifications.cancelAllScheduledNotificationsAsync();
 
   if (cadence === 'off') {

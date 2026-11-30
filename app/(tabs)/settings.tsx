@@ -6,11 +6,21 @@ import {
   TouchableOpacity,
   ScrollView,
   Switch,
-  Alert,
+  Platform,
   ActivityIndicator,
   StyleSheet,
 } from 'react-native';
 import { useFocusEffect } from 'expo-router';
+import {
+  Bell,
+  Clock,
+  Download,
+  ScanLine,
+  FlaskConical,
+  Search,
+  Save,
+  Smartphone,
+} from 'lucide-react-native';
 import {
   parseTransactionMessage,
   type ParsedTransaction,
@@ -26,7 +36,11 @@ import {
   type ReminderCadence,
 } from '../../src/services/reminderService';
 import { exportExpensesToCsv } from '../../src/services/csvExport';
+import { showNotice } from '../../src/utils/dialogs';
+import { useViceFeedback } from '../../src/context/ViceFeedbackContext';
 import * as NotificationListener from '../../modules/notification-listener';
+import { THEME, TABULAR_NUMS, formatINR, getCategoryTheme } from '../../src/theme/theme';
+import { ViceScreen } from '../../src/components/ui/ViceArt';
 
 const GEMINI_KEY_SETTING = 'gemini_api_key';
 
@@ -38,38 +52,32 @@ const CADENCE_OPTIONS: { key: ReminderCadence; label: string }[] = [
 ];
 
 export default function SettingsScreen() {
-  // ── Auto-Capture state ───────────────────────
+  const { triggerViceTap } = useViceFeedback();
   const [notifAvailable] = useState(NotificationListener.isAvailable);
   const [notifPermission, setNotifPermission] = useState(false);
   const [autoCaptureOn, setAutoCaptureOn] = useState(true);
 
-  // ── Scheduled Due Reminders & Export state ───
   const [cadence, setCadence] = useState<ReminderCadence>('off');
   const [updatingCadence, setUpdatingCadence] = useState(false);
   const [testingNotif, setTestingNotif] = useState(false);
   const [exportingCsv, setExportingCsv] = useState(false);
 
-  // ── Bill Scanner (OCR) API Key state ─────────
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [hasSavedKey, setHasSavedKey] = useState(false);
 
-  // ── Parser Lab state ─────────────────────────
   const [inputText, setInputText] = useState('');
   const [result, setResult] = useState<ParsedTransaction | null | undefined>(
-    undefined, // undefined = not yet parsed; null = ignored
+    undefined,
   );
   const [saved, setSaved] = useState(false);
 
   useFocusEffect(
     useCallback(() => {
-      // Auto-capture
       setNotifPermission(NotificationListener.isPermissionGranted());
       getSetting('auto_capture_enabled').then((val) => {
         setAutoCaptureOn(val !== 'false');
       });
-      // Scheduled due reminders
       getSavedDueReminderCadence().then(setCadence);
-      // OCR key
       getSetting(GEMINI_KEY_SETTING).then((existing) => {
         setHasSavedKey(Boolean(existing));
         if (existing) setApiKeyInput(existing);
@@ -82,15 +90,16 @@ export default function SettingsScreen() {
     try {
       await configureDueReminder(next);
       setCadence(next);
-      Alert.alert(
-        next === 'off' ? 'Reminders Off' : '⏰ Reminder Scheduled',
+      showNotice(
+        next === 'off' ? 'Reminders Off' : 'Reminder Scheduled',
         next === 'off'
           ? 'Scheduled due reminders cancelled.'
           : `Due reminders set to ${next} (7:00 PM local time).`,
       );
     } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : 'Failed to configure reminder.';
-      Alert.alert('Reminder Error', msg);
+      const msg =
+        e instanceof Error ? e.message : 'Failed to configure reminder.';
+      showNotice('Reminder Error', msg);
     } finally {
       setUpdatingCadence(false);
     }
@@ -100,15 +109,16 @@ export default function SettingsScreen() {
     setTestingNotif(true);
     try {
       const summary = await sendTestDueNotification();
-      Alert.alert(
-        '🔔 Notification Sent',
+      showNotice(
+        'Notification Sent',
         summary.friendCount === 0
           ? 'Sent live summary: All settled!'
-          : `Sent live summary: ${summary.friendCount} friend(s) owe ₹${summary.totalOwed.toFixed(2)}.`,
+          : `Sent live summary: ${summary.friendCount} friend(s) owe ${formatINR(summary.totalOwed)}.`,
       );
     } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : 'Could not send test notification.';
-      Alert.alert('Notification Error', msg);
+      const msg =
+        e instanceof Error ? e.message : 'Could not send test notification.';
+      showNotice('Notification Error', msg);
     } finally {
       setTestingNotif(false);
     }
@@ -118,12 +128,12 @@ export default function SettingsScreen() {
     setExportingCsv(true);
     try {
       const res = await exportExpensesToCsv();
-      if (!res.exported) {
-        Alert.alert('Export Expenses', res.message);
+      if (!res.exported || Platform.OS === 'web') {
+        showNotice('Export Expenses', res.message);
       }
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : 'Failed to export CSV.';
-      Alert.alert('Export Error', msg);
+      showNotice('Export Error', msg);
     } finally {
       setExportingCsv(false);
     }
@@ -139,22 +149,22 @@ export default function SettingsScreen() {
     try {
       await setSetting(GEMINI_KEY_SETTING, trimmed);
       setHasSavedKey(trimmed.length > 0);
-      Alert.alert(
-        trimmed ? '✅ Key Saved' : 'Key Cleared',
+      showNotice(
+        trimmed ? 'Key Saved' : 'Key Cleared',
         trimmed
           ? 'Your Google AI Studio API key is saved locally.'
           : 'Gemini API key removed.',
       );
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : 'Unknown error';
-      Alert.alert('Error', msg);
+      showNotice('Error', msg);
     }
   }
 
   function handleParse() {
     const trimmed = inputText.trim();
     if (!trimmed) {
-      Alert.alert('Empty', 'Paste or pick a message first.');
+      showNotice('Empty Input', 'Paste or pick a sample message first.');
       return;
     }
     const parsed = parseTransactionMessage(trimmed);
@@ -174,10 +184,13 @@ export default function SettingsScreen() {
         source: 'sms',
       });
       setSaved(true);
-      Alert.alert('✅ Saved!', `₹${result.amount.toFixed(2)} from "${result.merchant}" added.`);
+      showNotice(
+        'Saved',
+        `${formatINR(result.amount)} from "${result.merchant}" added.`,
+      );
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : 'Unknown error';
-      Alert.alert('Error', msg);
+      showNotice('Error', msg);
     }
   }
 
@@ -187,269 +200,372 @@ export default function SettingsScreen() {
     setSaved(false);
   }
 
+  const isWeb = Platform.OS === 'web';
   const cat = result ? CATEGORY_MAP[result.category] : null;
+  const catTheme = result ? getCategoryTheme(result.category) : null;
 
   return (
-    <ScrollView
-      style={styles.container}
-      contentContainerStyle={styles.content}
-      keyboardShouldPersistTaps="handled"
-    >
-      {/* ── Auto-Capture (Android Notifications) ── */}
-      <View style={styles.ocrCard}>
-        <View style={styles.ocrHeader}>
-          <Text style={styles.ocrTitle}>🔔 Auto-Capture (Android)</Text>
-          <Text
-            style={[
-              styles.keyStatus,
-              !notifAvailable
-                ? styles.keyStatusInfo
-                : notifPermission
-                  ? styles.keyStatusOk
-                  : styles.keyStatusWarn,
-            ]}
-          >
-            {!notifAvailable
-              ? 'ℹ️ Requires APK Build'
-              : notifPermission
-                ? '✅ Active'
-                : '⚠️ Permission Required'}
-          </Text>
-        </View>
-        <Text style={styles.ocrHint}>
-          {notifAvailable
-            ? 'Automatically captures bank/UPI notifications as expenses.'
-            : 'Unavailable in Expo Go. Build an APK to enable notification auto-capture.'}
-        </Text>
-
-        {notifAvailable && !notifPermission && (
-          <TouchableOpacity
-            style={styles.grantBtn}
-            onPress={() => {
-              NotificationListener.openNotificationAccessSettings();
-            }}
-          >
-            <Text style={styles.grantBtnText}>Grant Notification Access</Text>
-          </TouchableOpacity>
-        )}
-
-        {notifAvailable && (
-          <View style={styles.acToggleRow}>
-            <Text style={styles.acToggleLabel}>
-              {autoCaptureOn ? 'Auto-capture ON' : 'Auto-capture paused'}
+    <ViceScreen>
+      <ScrollView
+        style={styles.container}
+        contentContainerStyle={styles.content}
+        keyboardShouldPersistTaps="handled"
+      >
+        {isWeb ? (
+          <View style={styles.card}>
+            <View style={styles.cardHeader}>
+              <View style={styles.titleGroup}>
+                <Smartphone size={17} color={THEME.info} />
+                <Text style={styles.cardTitle}>Android Automation</Text>
+              </View>
+              <StatusPill label="Web Mode" tone="info" />
+            </View>
+            <Text style={styles.hint}>
+              Scheduled reminders & auto-capture are available on the Android APK.
             </Text>
-            <Switch
-              value={autoCaptureOn}
-              onValueChange={handleToggleAutoCapture}
-              trackColor={{ false: '#333', true: '#7C5CFC60' }}
-              thumbColor={autoCaptureOn ? '#7C5CFC' : '#888'}
-            />
           </View>
-        )}
-      </View>
+        ) : (
+          <>
+            {/* ── Auto-Capture ──────────────────────── */}
+            <View style={styles.card}>
+              <View style={styles.cardHeader}>
+                <View style={styles.titleGroup}>
+                  <Bell size={17} color={THEME.primaryGlow} />
+                  <Text style={styles.cardTitle}>Auto-Capture</Text>
+                </View>
+                <StatusPill
+                  label={
+                    !notifAvailable
+                      ? 'Requires APK'
+                      : notifPermission
+                        ? 'Active'
+                        : 'Permission Required'
+                  }
+                  tone={
+                    !notifAvailable
+                      ? 'muted'
+                      : notifPermission
+                        ? 'success'
+                        : 'warning'
+                  }
+                />
+              </View>
+              <Text style={styles.hint}>
+                {notifAvailable
+                  ? 'Automatically captures incoming bank and UPI notifications.'
+                  : 'Unavailable in Expo Go. Build the Android APK to enable notification capture.'}
+              </Text>
 
-      {/* ── Scheduled Due Reminders ──────────────── */}
-      <View style={styles.ocrCard}>
-        <View style={styles.ocrHeader}>
-          <Text style={styles.ocrTitle}>⏰ Scheduled Due Reminders</Text>
-          <Text style={[styles.keyStatus, cadence !== 'off' ? styles.keyStatusOk : styles.keyStatusInfo]}>
-            {cadence === 'off' ? 'Off' : `Active (${cadence})`}
-          </Text>
-        </View>
-        <Text style={styles.ocrHint}>
-          Get a local reminder to check unsettled friend balances and send nudges.
-        </Text>
-        <View style={styles.cadenceRow}>
-          {CADENCE_OPTIONS.map((opt) => {
-            const active = cadence === opt.key;
-            return (
+              {notifAvailable && !notifPermission && (
+                <TouchableOpacity
+                  style={styles.primaryBtn}
+                  onPress={() => {
+                    NotificationListener.openNotificationAccessSettings();
+                  }}
+                >
+                  <Text style={styles.primaryBtnText}>
+                    Grant Notification Access
+                  </Text>
+                </TouchableOpacity>
+              )}
+
+              {notifAvailable && (
+                <View style={styles.acToggleRow}>
+                  <Text style={styles.acToggleLabel}>
+                    {autoCaptureOn ? 'Auto-capture enabled' : 'Auto-capture paused'}
+                  </Text>
+                  <Switch
+                    value={autoCaptureOn}
+                    onValueChange={handleToggleAutoCapture}
+                    trackColor={{
+                      false: '#2A2A35',
+                      true: 'rgba(124,92,252,0.45)',
+                    }}
+                    thumbColor={autoCaptureOn ? THEME.primaryGlow : '#888'}
+                  />
+                </View>
+              )}
+            </View>
+
+            {/* ── Scheduled Due Reminders ───────────── */}
+            <View style={styles.card}>
+              <View style={styles.cardHeader}>
+                <View style={styles.titleGroup}>
+                  <Clock size={17} color={THEME.primaryGlow} />
+                  <Text style={styles.cardTitle}>Scheduled Due Reminders</Text>
+                </View>
+                <StatusPill
+                  label={cadence === 'off' ? 'Off' : `Active · ${cadence}`}
+                  tone={cadence !== 'off' ? 'success' : 'muted'}
+                />
+              </View>
+              <Text style={styles.hint}>
+                Receive local nudges to settle pending friend balances.
+              </Text>
+              <View style={styles.cadenceRow}>
+                {CADENCE_OPTIONS.map((opt) => {
+                  const active = cadence === opt.key;
+                  return (
+                    <TouchableOpacity
+                      key={opt.key}
+                      style={[
+                        styles.cadencePill,
+                        active && styles.cadencePillActive,
+                      ]}
+                      onPress={() => handleSelectCadence(opt.key)}
+                      disabled={updatingCadence}
+                    >
+                      <Text
+                        style={[
+                          styles.cadenceText,
+                          active && styles.cadenceTextActive,
+                        ]}
+                      >
+                        {opt.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
               <TouchableOpacity
-                key={opt.key}
-                style={[styles.cadencePill, active && styles.cadencePillActive]}
-                onPress={() => handleSelectCadence(opt.key)}
-                disabled={updatingCadence}
+                style={[styles.secondaryBtn, testingNotif && { opacity: 0.6 }]}
+                onPress={handleTestReminderNotification}
+                disabled={testingNotif}
               >
-                <Text style={[styles.cadenceText, active && styles.cadenceTextActive]}>
-                  {opt.label}
+                <Bell size={14} color={THEME.primaryGlow} />
+                <Text style={styles.secondaryBtnText}>
+                  {testingNotif ? 'Sending…' : 'Test Reminder Notification'}
                 </Text>
               </TouchableOpacity>
-            );
-          })}
-        </View>
-        <TouchableOpacity
-          style={[styles.secondaryBtn, testingNotif && { opacity: 0.6 }]}
-          onPress={handleTestReminderNotification}
-          disabled={testingNotif}
-        >
-          <Text style={styles.secondaryBtnText}>
-            {testingNotif ? 'Sending…' : '🔔  Test Reminder Notification'}
-          </Text>
-        </TouchableOpacity>
-      </View>
+            </View>
+          </>
+        )}
 
-      {/* ── Backup & Export ──────────────────────── */}
-      <View style={styles.ocrCard}>
-        <Text style={styles.ocrTitle}>📤 Backup & Export</Text>
-        <Text style={[styles.ocrHint, { marginTop: 6 }]}>
-          Export your full expense history to a standard RFC-4180 CSV spreadsheet.
-        </Text>
-        <TouchableOpacity
-          style={[styles.exportBtn, exportingCsv && { opacity: 0.6 }]}
-          onPress={handleExportCsv}
-          disabled={exportingCsv}
-        >
-          {exportingCsv ? (
-            <ActivityIndicator size="small" color="#FFF" />
-          ) : (
-            <Text style={styles.exportBtnText}>📄  Export Expenses (CSV)</Text>
-          )}
-        </TouchableOpacity>
-      </View>
-
-      {/* ── Bill Scanner (OCR) Setup ─────────────── */}
-      <View style={styles.ocrCard}>
-        <View style={styles.ocrHeader}>
-          <Text style={styles.ocrTitle}>📷 Bill Scanner (OCR) Setup</Text>
-          <Text style={[styles.keyStatus, hasSavedKey ? styles.keyStatusOk : styles.keyStatusWarn]}>
-            {hasSavedKey ? '✅ Key saved' : '⚠️ No key set'}
+        {/* ── Backup & Export ──────────────────────── */}
+        <View style={styles.card}>
+          <View style={styles.cardHeader}>
+            <View style={styles.titleGroup}>
+              <Download size={17} color={THEME.success} />
+              <Text style={styles.cardTitle}>Backup & Export</Text>
+            </View>
+            <StatusPill label="RFC-4180 CSV" tone="muted" />
+          </View>
+          <Text style={styles.hint}>
+            Download or share your full transaction ledger as a CSV file.
           </Text>
+          <TouchableOpacity
+            style={[styles.exportBtn, exportingCsv && { opacity: 0.6 }]}
+            onPress={handleExportCsv}
+            disabled={exportingCsv}
+          >
+            {exportingCsv ? (
+              <ActivityIndicator size="small" color="#09090B" />
+            ) : (
+              <>
+                <Download size={15} color="#09090B" strokeWidth={2.5} />
+                <Text style={styles.exportBtnText}>Export Expenses (CSV)</Text>
+              </>
+            )}
+          </TouchableOpacity>
         </View>
-        <Text style={styles.ocrHint}>
-          Paste your Google AI Studio Gemini API key to scan receipts & app screenshots.
-        </Text>
-        <View style={styles.keyRow}>
+
+        {/* ── Bill Scanner (OCR) Setup ─────────────── */}
+        <View style={styles.card}>
+          <View style={styles.cardHeader}>
+            <View style={styles.titleGroup}>
+              <ScanLine size={17} color={THEME.primaryGlow} />
+              <Text style={styles.cardTitle}>Bill Scanner (OCR) Setup</Text>
+            </View>
+            <StatusPill
+              label={hasSavedKey ? 'Saved' : 'No Key Set'}
+              tone={hasSavedKey ? 'success' : 'warning'}
+            />
+          </View>
+          <Text style={styles.hint}>
+            Store your Google AI Studio Gemini API key locally for bill scanning.
+          </Text>
+          <View style={styles.keyRow}>
+            <TextInput
+              style={styles.keyInput}
+              placeholder="AIza..."
+              placeholderTextColor={THEME.textMuted}
+              value={apiKeyInput}
+              onChangeText={setApiKeyInput}
+              secureTextEntry
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+            <TouchableOpacity style={styles.saveKeyBtn} onPress={handleSaveApiKey}>
+              <Text style={styles.saveKeyBtnText}>Save Key</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+
+        {/* ── Parser Lab ───────────────────────────── */}
+        <View style={styles.card}>
+          <View style={styles.cardHeader}>
+            <View style={styles.titleGroup}>
+              <FlaskConical size={17} color={THEME.primaryGlow} />
+              <Text style={styles.cardTitle}>SMS Parser Lab</Text>
+            </View>
+            <StatusPill label="Offline Engine" tone="muted" />
+          </View>
+          <Text style={styles.hint}>
+            Test Indian bank and UPI alerts against the local regex parser.
+          </Text>
+
+          <Text style={styles.subLabel}>QUICK-FILL SAMPLES</Text>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={styles.chipScroll}
+          >
+            {SAMPLE_MESSAGES.map((s, i) => {
+              const active = inputText === s.text;
+              return (
+                <TouchableOpacity
+                  key={i}
+                  style={[styles.chip, active && styles.chipActive]}
+                  onPress={() => fillSample(s.text)}
+                >
+                  <Text
+                    style={[styles.chipLabel, active && styles.chipLabelActive]}
+                  >
+                    {s.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+
+          <Text style={styles.subLabel}>PASTE SMS / NOTIFICATION</Text>
           <TextInput
-            style={styles.keyInput}
-            placeholder="AIza..."
-            placeholderTextColor="#555"
-            value={apiKeyInput}
-            onChangeText={setApiKeyInput}
-            secureTextEntry
-            autoCapitalize="none"
-            autoCorrect={false}
+            style={styles.textArea}
+            placeholder="Paste a bank SMS or notification here…"
+            placeholderTextColor={THEME.textMuted}
+            value={inputText}
+            onChangeText={(t) => {
+              setInputText(t);
+              setResult(undefined);
+              setSaved(false);
+            }}
+            multiline
+            textAlignVertical="top"
           />
-          <TouchableOpacity style={styles.saveKeyBtn} onPress={handleSaveApiKey}>
-            <Text style={styles.saveKeyBtnText}>Save Key</Text>
+
+          <TouchableOpacity style={styles.primaryBtn} onPress={handleParse}>
+            <Search size={15} color="#FFFFFF" />
+            <Text style={styles.primaryBtnText}>Parse Message</Text>
           </TouchableOpacity>
-        </View>
-      </View>
 
-      {/* ── Header ───────────────────────────────── */}
-      <Text style={styles.title}>🧪 Parser Lab</Text>
-      <Text style={styles.subtitle}>
-        Test the SMS / Notification parser engine
-      </Text>
+          {result === null && (
+            <View style={styles.ignoredCard}>
+              <Text style={styles.ignoredText}>
+                Ignored — Not a debit transaction
+              </Text>
+              <Text style={styles.ignoredHint}>
+                OTP, credit, refund, or promo detected
+              </Text>
+            </View>
+          )}
 
-      {/* ── Quick-fill chips ─────────────────────── */}
-      <Text style={styles.label}>Quick-fill samples</Text>
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        style={styles.chipScroll}
-      >
-        {SAMPLE_MESSAGES.map((s, i) => (
-          <TouchableOpacity
-            key={i}
-            style={[
-              styles.chip,
-              inputText === s.text && styles.chipActive,
-            ]}
-            onPress={() => fillSample(s.text)}
-          >
-            <Text
-              style={[
-                styles.chipLabel,
-                inputText === s.text && styles.chipLabelActive,
-              ]}
+          {result && (
+            <View style={styles.resultCard}>
+              <Text style={styles.resultTitle}>Parsed Transaction</Text>
+              <Row
+                label="Amount"
+                value={formatINR(result.amount)}
+                accent={THEME.success}
+              />
+              <Row label="Merchant" value={result.merchant} />
+              <Row
+                label="Detected App"
+                value={result.app_name ?? '—'}
+                accent={result.app_name ? THEME.warning : THEME.textMuted}
+              />
+              <Row
+                label="Auto-Category"
+                value={cat?.label ?? result.category}
+                accent={catTheme?.color}
+              />
+
+              <TouchableOpacity
+                style={[styles.saveParsedBtn, saved && styles.saveParsedBtnDone]}
+                onPress={handleSave}
+                disabled={saved}
+              >
+                <Save size={15} color="#09090B" />
+                <Text style={styles.saveParsedBtnText}>
+                  {saved ? 'Saved to Plutilya' : 'Save to Plutilya'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          )}
+
+          {inputText.length > 0 && (
+            <TouchableOpacity
+              style={styles.clearBtn}
+              onPress={() => {
+                setInputText('');
+                setResult(undefined);
+                setSaved(false);
+              }}
             >
-              {s.label}
-            </Text>
-          </TouchableOpacity>
-        ))}
-      </ScrollView>
-
-      {/* ── Input ────────────────────────────────── */}
-      <Text style={styles.label}>Paste SMS / Notification</Text>
-      <TextInput
-        style={styles.textArea}
-        placeholder="Paste a bank SMS or notification here…"
-        placeholderTextColor="#555"
-        value={inputText}
-        onChangeText={(t) => {
-          setInputText(t);
-          setResult(undefined);
-          setSaved(false);
-        }}
-        multiline
-        textAlignVertical="top"
-      />
-
-      {/* ── Parse button ─────────────────────────── */}
-      <TouchableOpacity style={styles.parseBtn} onPress={handleParse}>
-        <Text style={styles.parseBtnText}>🔍  Parse Message</Text>
-      </TouchableOpacity>
-
-      {/* ── Result ────────────────────────────────── */}
-      {result === null && (
-        <View style={styles.ignoredCard}>
-          <Text style={styles.ignoredEmoji}>🚫</Text>
-          <Text style={styles.ignoredText}>
-            Ignored — Not a debit transaction
-          </Text>
-          <Text style={styles.ignoredHint}>
-            OTP, credit, refund, or promo detected
-          </Text>
+              <Text style={styles.clearBtnText}>Clear Input</Text>
+            </TouchableOpacity>
+          )}
         </View>
-      )}
 
-      {result && (
-        <View style={styles.resultCard}>
-          <Text style={styles.resultTitle}>Parsed Transaction</Text>
-
-          <Row label="Amount" value={`₹${result.amount.toFixed(2)}`} accent="#4ECDC4" />
-          <Row label="Merchant" value={result.merchant} />
-          <Row
-            label="Detected App"
-            value={result.app_name ?? '—'}
-            accent={result.app_name ? '#FFD93D' : '#555'}
-          />
-          <Row
-            label="Auto-Category"
-            value={`${cat?.icon ?? '📦'} ${cat?.label ?? result.category}`}
-            accent={cat?.color}
-          />
-
-          {/* ── Save button ──────────────────────── */}
-          <TouchableOpacity
-            style={[styles.saveBtn, saved && styles.saveBtnDone]}
-            onPress={handleSave}
-            disabled={saved}
-          >
-            <Text style={styles.saveBtnText}>
-              {saved ? '✅ Saved to Plutilya' : '💾  Save to Plutilya'}
-            </Text>
-          </TouchableOpacity>
-        </View>
-      )}
-
-      {/* ── Clear button ─────────────────────────── */}
-      {inputText.length > 0 && (
         <TouchableOpacity
-          style={styles.clearBtn}
-          onPress={() => {
-            setInputText('');
-            setResult(undefined);
-            setSaved(false);
-          }}
+          style={styles.versionFooter}
+          onPress={() => void triggerViceTap()}
+          activeOpacity={0.7}
         >
-          <Text style={styles.clearBtnText}>Clear</Text>
+          <Text style={styles.versionText}>Plutilya · Leonida Edition v1.1</Text>
         </TouchableOpacity>
-      )}
-    </ScrollView>
+      </ScrollView>
+    </ViceScreen>
   );
 }
 
-// ─── Helper row component ────────────────────────────────────────────
+function StatusPill({
+  label,
+  tone,
+}: {
+  label: string;
+  tone: 'success' | 'warning' | 'info' | 'muted';
+}) {
+  const palette =
+    tone === 'success'
+      ? { color: THEME.success, bg: THEME.successBg, border: 'rgba(34,197,94,0.3)' }
+      : tone === 'warning'
+        ? { color: THEME.warning, bg: THEME.warningBg, border: 'rgba(245,158,11,0.3)' }
+        : tone === 'info'
+          ? { color: THEME.info, bg: THEME.infoBg, border: 'rgba(6,182,212,0.3)' }
+          : { color: THEME.textSecondary, bg: THEME.surfaceElevated, border: THEME.border };
+
+  return (
+    <View
+      style={[
+        pillStyles.pill,
+        { backgroundColor: palette.bg, borderColor: palette.border },
+      ]}
+    >
+      <Text style={[pillStyles.text, { color: palette.color }]}>{label}</Text>
+    </View>
+  );
+}
+
+const pillStyles = StyleSheet.create({
+  pill: {
+    borderRadius: 12,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderWidth: 1,
+  },
+  text: { fontSize: 11, fontWeight: '700' },
+});
+
 function Row({
   label,
   value,
@@ -475,189 +591,225 @@ const rowStyles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingVertical: 8,
     borderBottomWidth: 1,
-    borderBottomColor: '#1E1E1E',
+    borderBottomColor: THEME.border,
   },
-  label: { color: '#888', fontSize: 13 },
-  value: { color: '#F5F5F5', fontSize: 14, fontWeight: '600', maxWidth: '60%', textAlign: 'right' },
+  label: { color: THEME.textMuted, fontSize: 13 },
+  value: {
+    ...TABULAR_NUMS,
+    color: THEME.textPrimary,
+    fontSize: 13,
+    fontWeight: '700',
+    maxWidth: '60%',
+    textAlign: 'right',
+  },
 });
 
-// ─── Styles ──────────────────────────────────────────────────────────
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#0D0D0D' },
-  content: { padding: 20, paddingBottom: 48 },
+  container: { flex: 1, backgroundColor: 'transparent' },
+  content: {
+    padding: 18,
+    paddingBottom: 48,
+    maxWidth: 780,
+    width: '100%',
+    alignSelf: 'center',
+  },
 
-  title: { color: '#F5F5F5', fontSize: 24, fontWeight: '800', marginBottom: 4 },
-  subtitle: { color: '#888', fontSize: 13, marginBottom: 16 },
+  card: {
+    backgroundColor: THEME.surfaceGlass,
+    borderRadius: 20,
+    padding: 18,
+    marginBottom: 14,
+    borderWidth: 1,
+    borderColor: THEME.border,
+    borderTopColor: THEME.borderSpecular,
+  },
+  cardHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 6,
+  },
+  titleGroup: { flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 },
+  cardTitle: { color: THEME.textPrimary, fontSize: 15, fontWeight: '700' },
+  hint: { color: THEME.textMuted, fontSize: 12, lineHeight: 18, marginBottom: 12 },
 
-  label: { color: '#AAA', fontSize: 13, fontWeight: '600', marginTop: 16, marginBottom: 8 },
+  subLabel: {
+    color: THEME.textMuted,
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 0.9,
+    marginTop: 10,
+    marginBottom: 8,
+  },
 
-  chipScroll: { marginBottom: 4 },
+  primaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: THEME.primary,
+    borderRadius: 12,
+    paddingVertical: 12,
+    marginTop: 8,
+  },
+  primaryBtnText: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' },
+
+  acToggleRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginTop: 6,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: THEME.border,
+  },
+  acToggleLabel: { color: THEME.textSecondary, fontSize: 13, fontWeight: '600' },
+
+  cadenceRow: { flexDirection: 'row', gap: 8, flexWrap: 'wrap', marginBottom: 12 },
+  cadencePill: {
+    flex: 1,
+    minWidth: 68,
+    paddingVertical: 9,
+    paddingHorizontal: 8,
+    borderRadius: 11,
+    borderWidth: 1,
+    borderColor: THEME.border,
+    backgroundColor: THEME.surfaceElevated,
+    alignItems: 'center',
+  },
+  cadencePillActive: {
+    borderColor: THEME.primary,
+    backgroundColor: THEME.primaryTint,
+  },
+  cadenceText: { color: THEME.textSecondary, fontSize: 12, fontWeight: '600' },
+  cadenceTextActive: { color: THEME.primaryGlow, fontWeight: '700' },
+
+  secondaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: THEME.primaryTint,
+    borderRadius: 12,
+    paddingVertical: 11,
+    borderWidth: 1,
+    borderColor: 'rgba(124,92,252,0.4)',
+  },
+  secondaryBtnText: { color: THEME.primaryGlow, fontSize: 13, fontWeight: '700' },
+
+  exportBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: THEME.success,
+    borderRadius: 12,
+    paddingVertical: 12,
+  },
+  exportBtnText: { color: '#09090B', fontSize: 14, fontWeight: '800' },
+
+  keyRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
+  keyInput: {
+    flex: 1,
+    backgroundColor: THEME.surfaceElevated,
+    color: THEME.textPrimary,
+    borderRadius: 11,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 13,
+    borderWidth: 1,
+    borderColor: THEME.border,
+  },
+  saveKeyBtn: {
+    backgroundColor: THEME.primary,
+    borderRadius: 11,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+  },
+  saveKeyBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
+
+  chipScroll: { marginBottom: 6 },
   chip: {
     paddingHorizontal: 12,
     paddingVertical: 7,
     borderRadius: 18,
     borderWidth: 1,
-    borderColor: '#2A2A2A',
-    backgroundColor: '#1A1A1A',
+    borderColor: THEME.border,
+    backgroundColor: THEME.surfaceElevated,
     marginRight: 8,
   },
-  chipActive: { borderColor: '#7C5CFC', backgroundColor: '#7C5CFC20' },
-  chipLabel: { color: '#AAA', fontSize: 12 },
-  chipLabelActive: { color: '#7C5CFC', fontWeight: '600' },
+  chipActive: { borderColor: THEME.primary, backgroundColor: THEME.primaryTint },
+  chipLabel: { color: THEME.textSecondary, fontSize: 12 },
+  chipLabelActive: { color: THEME.primaryGlow, fontWeight: '700' },
 
   textArea: {
-    backgroundColor: '#1A1A1A',
-    color: '#F5F5F5',
-    borderRadius: 10,
-    padding: 14,
-    fontSize: 13,
-    minHeight: 100,
-    borderWidth: 1,
-    borderColor: '#2A2A2A',
-    lineHeight: 20,
-  },
-
-  parseBtn: {
-    backgroundColor: '#7C5CFC',
+    backgroundColor: THEME.surfaceElevated,
+    color: THEME.textPrimary,
     borderRadius: 12,
-    paddingVertical: 14,
-    alignItems: 'center',
-    marginTop: 16,
+    padding: 12,
+    fontSize: 13,
+    minHeight: 92,
+    borderWidth: 1,
+    borderColor: THEME.border,
+    lineHeight: 20,
+    marginBottom: 6,
   },
-  parseBtnText: { color: '#FFF', fontSize: 16, fontWeight: '700' },
 
   ignoredCard: {
-    backgroundColor: '#1A1A1A',
-    borderRadius: 14,
-    padding: 24,
-    alignItems: 'center',
-    marginTop: 20,
-    borderWidth: 1,
-    borderColor: '#FF6B6B30',
-  },
-  ignoredEmoji: { fontSize: 36, marginBottom: 8 },
-  ignoredText: { color: '#FF6B6B', fontSize: 16, fontWeight: '700' },
-  ignoredHint: { color: '#666', fontSize: 12, marginTop: 4 },
-
-  resultCard: {
-    backgroundColor: '#161616',
-    borderRadius: 14,
-    padding: 18,
-    marginTop: 20,
-    borderWidth: 1,
-    borderColor: '#2A2A2A',
-  },
-  resultTitle: { color: '#F5F5F5', fontSize: 16, fontWeight: '700', marginBottom: 8 },
-
-  saveBtn: {
-    backgroundColor: '#4ECDC4',
-    borderRadius: 12,
-    paddingVertical: 13,
-    alignItems: 'center',
-    marginTop: 16,
-  },
-  saveBtnDone: { backgroundColor: '#333' },
-  saveBtnText: { color: '#FFF', fontSize: 15, fontWeight: '700' },
-
-  clearBtn: {
-    alignItems: 'center',
-    marginTop: 16,
-    paddingVertical: 10,
-  },
-  clearBtnText: { color: '#666', fontSize: 13, textDecorationLine: 'underline' },
-
-  /* OCR Setup card */
-  ocrCard: {
-    backgroundColor: '#161616',
+    backgroundColor: THEME.dangerBg,
     borderRadius: 14,
     padding: 16,
-    marginBottom: 24,
-    borderWidth: 1,
-    borderColor: '#2A2A2A',
-  },
-  ocrHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
+    marginTop: 14,
+    borderWidth: 1,
+    borderColor: 'rgba(239,68,68,0.3)',
+  },
+  ignoredText: { color: THEME.danger, fontSize: 14, fontWeight: '700' },
+  ignoredHint: { color: THEME.textMuted, fontSize: 12, marginTop: 4 },
+
+  resultCard: {
+    backgroundColor: THEME.surfaceElevated,
+    borderRadius: 14,
+    padding: 14,
+    marginTop: 14,
+    borderWidth: 1,
+    borderColor: THEME.borderStrong,
+  },
+  resultTitle: {
+    color: THEME.textPrimary,
+    fontSize: 14,
+    fontWeight: '700',
     marginBottom: 6,
-    gap: 8,
   },
-  ocrTitle: { color: '#F5F5F5', fontSize: 16, fontWeight: '700', flex: 1 },
-  keyStatus: { fontSize: 12, fontWeight: '700' },
-  keyStatusOk: { color: '#4ECDC4' },
-  keyStatusWarn: { color: '#FFD93D' },
-  ocrHint: { color: '#888', fontSize: 12, lineHeight: 17, marginBottom: 12 },
-  keyRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
-  keyInput: {
-    flex: 1,
-    backgroundColor: '#1A1A1A',
-    color: '#F5F5F5',
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    fontSize: 13,
-    borderWidth: 1,
-    borderColor: '#2A2A2A',
-  },
-  saveKeyBtn: {
-    backgroundColor: '#7C5CFC',
-    borderRadius: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 11,
-  },
-  saveKeyBtnText: { color: '#FFF', fontSize: 13, fontWeight: '700' },
-
-  /* Auto-capture extras */
-  keyStatusInfo: { color: '#888' },
-  grantBtn: {
-    backgroundColor: '#7C5CFC',
-    borderRadius: 10,
-    paddingVertical: 11,
-    alignItems: 'center',
-    marginTop: 8,
-  },
-  grantBtnText: { color: '#FFF', fontSize: 13, fontWeight: '700' },
-  acToggleRow: {
+  saveParsedBtn: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    marginTop: 10,
-    paddingTop: 10,
-    borderTopWidth: 1,
-    borderTopColor: '#222',
-  },
-  acToggleLabel: { color: '#CCC', fontSize: 13, fontWeight: '600' },
-
-  /* Reminders & Export */
-  cadenceRow: { flexDirection: 'row', gap: 8, flexWrap: 'wrap', marginBottom: 12 },
-  cadencePill: {
-    flex: 1,
-    minWidth: 70,
-    paddingVertical: 9,
-    paddingHorizontal: 8,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: '#2A2A2A',
-    backgroundColor: '#1A1A1A',
-    alignItems: 'center',
-  },
-  cadencePillActive: { borderColor: '#7C5CFC', backgroundColor: '#7C5CFC25' },
-  cadenceText: { color: '#999', fontSize: 12, fontWeight: '600' },
-  cadenceTextActive: { color: '#B79FFF', fontWeight: '700' },
-  secondaryBtn: {
-    backgroundColor: '#1F1F1F',
-    borderRadius: 10,
-    paddingVertical: 11,
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: '#7C5CFC50',
-  },
-  secondaryBtnText: { color: '#B79FFF', fontSize: 13, fontWeight: '700' },
-  exportBtn: {
-    backgroundColor: '#4ECDC4',
-    borderRadius: 10,
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: THEME.success,
+    borderRadius: 12,
     paddingVertical: 12,
-    alignItems: 'center',
+    marginTop: 14,
   },
-  exportBtnText: { color: '#0D0D0D', fontSize: 14, fontWeight: '800' },
+  saveParsedBtnDone: { opacity: 0.5 },
+  saveParsedBtnText: { color: '#09090B', fontSize: 14, fontWeight: '800' },
+
+  clearBtn: { alignItems: 'center', marginTop: 12, paddingVertical: 6 },
+  clearBtnText: {
+    color: THEME.textMuted,
+    fontSize: 12,
+    textDecorationLine: 'underline',
+  },
+  versionFooter: {
+    alignItems: 'center',
+    marginTop: 6,
+    paddingVertical: 10,
+  },
+  versionText: {
+    color: THEME.textMuted,
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 0.8,
+  },
 });
