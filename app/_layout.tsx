@@ -11,12 +11,26 @@ export default function RootLayout() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    initDatabase()
-      .then((database) => {
+    let mounted = true;
+    async function bootstrap() {
+      try {
+        const database = await initDatabase();
+        if (!mounted) return;
         setDb(database);
-        initAutoCapture();
-      })
-      .catch((e: Error) => setError(e.message));
+        try {
+          initAutoCapture();
+        } catch (autoErr) {
+          console.warn('Auto-capture initialization skipped:', autoErr);
+        }
+      } catch (e: unknown) {
+        if (!mounted) return;
+        setError(e instanceof Error ? e.message : 'Database initialization failed.');
+      }
+    }
+    void bootstrap();
+    return () => {
+      mounted = false;
+    };
   }, []);
 
   if (error) {
@@ -45,6 +59,7 @@ export default function RootLayout() {
           headerTintColor: '#F5F5F5',
         }}
       >
+        <Stack.Screen name="index" options={{ headerShown: false }} />
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
         <Stack.Screen
           name="category/[name]"

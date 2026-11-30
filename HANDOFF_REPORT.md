@@ -1,61 +1,36 @@
-# HANDOFF REPORT — Milestone 9: Scheduled Due Reminders + CSV Export + EAS Pre-Flight Polish
+# HANDOFF REPORT — Mobile App Stabilization & Launch Fixes
 
 ## 1. Status
-**Completed** — `npx tsc --noEmit` passed with **0 errors** (and zero npm config warnings), all 3 Expo packages (`expo-notifications`, `expo-file-system`, `expo-sharing`) are installed, and EAS pre-flight checks are verified.
+**Completed** — Resolved the `plutilya:///` "Unmatched Route" launch issue, aligned Expo SDK 58 dependencies so `npx expo-doctor` passes **20/20 checks**, hardened startup DB and auto-capture error handling, and confirmed `npx tsc --noEmit` passes with **0 errors**.
 
 ## 2. Files Created / Modified
 
 | # | File | Action | Summary |
 |---|------|--------|---------|
-| 1 | `package.json` (and `package-lock.json`) | **Modified** | Installed `expo-notifications` (`~58.1.10`), `expo-file-system` (`~58.0.15`), and `expo-sharing` (`~58.0.24`). |
-| 2 | `app.json` | **Modified** | Added `expo-sharing` (via `expo install`) and `expo-notifications` to the `plugins` array; verified all referenced icon/adaptive-icon assets exist on disk. |
-| 3 | `.npmrc` | **Created / Fixed** | Added clean UTF-8 (no BOM) `legacy-peer-deps=true` so EAS cloud `npm install` skips the React 19 peer dependency conflict. |
-| 4 | `src/db/splitsRepo.ts` | **Modified** | Added `PendingDueRow` and `getAllPendingDues()` to query unsettled dues grouped by friend (`total_owed DESC`). |
-| 5 | `src/services/splitEngine.ts` | **Modified** | Added `formatAllDuesReminderMessage(dues)` to format a polite WhatsApp/SMS reminder listing all pending balances. |
-| 6 | `src/services/reminderService.ts` | **Created** | Local scheduled notification engine supporting `'off' | 'daily' | 'weekly' | 'biweekly'` cadences persisted in `app_settings`, Android channel setup, foreground display handler, and `sendTestDueNotification()`. |
-| 7 | `src/services/csvExport.ts` | **Created** | Exports all `expenses` rows (newest first) as RFC-4180 CSV (`plutilya_expenses_YYYY-MM-DD.csv`) to `Paths.cache` via `expo-file-system` (`File` + `Paths`) and shares via `expo-sharing`. |
-| 8 | `app/(tabs)/groups.tsx` | **Modified** | Added the **"💸 Total Pending Dues"** banner at the top with live unsettled total + friend count and 1-tap **"Share All Reminders"** button. |
-| 9 | `app/(tabs)/settings.tsx` | **Modified** | Added **"⏰ Scheduled Due Reminders"** card (4 cadence pills + **"Test Reminder Notification"** button) and **"📤 Backup & Export"** card (**"Export Expenses (CSV)"** button with loading state & alerts). |
+| 1 | `app/index.tsx` | **Created** | Root index route redirecting `/` (`plutilya:///`) to `/(tabs)/dashboard` via `<Redirect href="/(tabs)/dashboard" />`. |
+| 2 | `app/_layout.tsx` | **Modified** | Registered `<Stack.Screen name="index" options={{ headerShown: false }} />` and wrapped both `initDatabase()` and `initAutoCapture()` in safe `try/catch` blocks inside an async bootstrap effect. |
+| 3 | `src/services/autoCapture.ts` | **Modified** | Wrapped `initAutoCapture()` native bridge drain and listener subscription in a `try/catch` guard so native module/permission failures cannot crash app launch. |
+| 4 | `package.json` & `package-lock.json` | **Synced** | Updated to Expo SDK 58 aligned versions (`expo@~58.1.0`, `expo-router@~58.0.33`) and verified via `npx expo install --fix`. |
 
-## 3. Key Functions / Features Added
+*(Also audited all routes across `app/` — `dashboard`, `add-expense`, `groups`, `settings`, `category/[name]`, `expense/[id]`, `group/[id]`, `split/[id]` — confirming all `router.push` / `router.navigate` / `router.back` targets match valid screen files, and verified `app.json` `scheme: "plutilya"`, `android.package: "com.plutilya.app"`, and all `assets/*.png` paths.)*
 
-- **Global Pending Dues ([`src/db/splitsRepo.ts`](file:///f:/Codec/plutilya/src/db/splitsRepo.ts), [`src/services/splitEngine.ts`](file:///f:/Codec/plutilya/src/services/splitEngine.ts)):**
-  - `getAllPendingDues()` — aggregates unsettled `item_splits` (`is_settled = 0`) joined with `friends`, filtering `> 0.005` and ordering `total_owed DESC`.
-  - `formatAllDuesReminderMessage(dues)` — generates a multi-friend WhatsApp/SMS reminder string with grand total.
-- **Scheduled Due Reminders ([`src/services/reminderService.ts`](file:///f:/Codec/plutilya/src/services/reminderService.ts)):**
-  - Configures `Notifications.setNotificationHandler` for foreground banners/sounds and Android notification channel `'due-reminders'`.
-  - `configureDueReminder(cadence)` — requests permissions, clears existing scheduled notifications, schedules Daily (7:00 PM), Weekly (Sunday 7:00 PM), or Bi-weekly (every 14 days), and persists `due_reminder_cadence` in `app_settings`.
-  - `sendTestDueNotification()` — fetches live `getAllPendingDues()` and fires an immediate local notification (e.g., `"3 friends owe you ₹1,420 total"` or `"All settled!"`).
-- **CSV Export ([`src/services/csvExport.ts`](file:///f:/Codec/plutilya/src/services/csvExport.ts)):**
-  - `exportExpensesToCsv()` — RFC-4180 escaped CSV (`ID,Date,Amount (INR),Merchant,App,Category,Source,Notes`), saved to `Paths.cache` using SDK 58 `File`/`Paths`, shared via `Sharing.shareAsync()`, with graceful handling when there are no expenses or sharing is unavailable.
+## 3. Fixes Verified
 
-## 4. EAS Pre-Flight Verification
+| Check | Result | Output Summary |
+|-------|--------|----------------|
+| `npx expo install --fix` | ✅ Exited 0 | `Dependencies are up to date` |
+| `npx expo-doctor` | ✅ Exited 0 | `Running 20 checks on your project... 20/20 checks passed. No issues detected!` |
+| `npx tsc --noEmit` | ✅ Exited 0 | 0 TypeScript errors |
 
-| Check | Status | Details |
-|-------|--------|---------|
-| `.npmrc` | ✅ Verified | Rewritten in UTF-8 (without BOM) containing `legacy-peer-deps=true`; verified zero npm config warnings. |
-| `app.json` asset paths | ✅ Verified | Confirmed `./assets/icon.png`, `./assets/android-icon-foreground.png`, `./assets/android-icon-background.png`, `./assets/android-icon-monochrome.png`, and `./assets/favicon.png` all exist in `assets/`. |
-| `app.json` plugins | ✅ Verified | Includes `expo-sqlite`, `expo-router`, `expo-status-bar`, `expo-sharing`, `expo-notifications`. |
-| TypeScript (`npx tsc --noEmit`) | ✅ Verified | Exited with code `0` (**0 errors**). |
+## 4. Commands to Rebuild APK
 
-## 5. Known Issues / Next Steps (APK Build Checklist)
-1. **Install/Login to EAS CLI:**
-   ```bash
-   npm install -g eas-cli
-   eas login
-   ```
-2. **Initialize EAS Project (first build only):**
-   ```bash
-   cd f:\Codec\plutilya
-   eas build:configure
-   ```
-3. **Trigger Preview APK Build:**
-   ```bash
-   eas build -p android --profile preview
-   ```
-4. **Post-Install Device Verification:**
-   - Open **Settings** → tap **Grant Notification Access** (for bank/UPI auto-capture).
-   - Tap **Test Reminder Notification** in **⏰ Scheduled Due Reminders** to verify notification permissions and live due summary delivery.
-   - Select `Daily`, `Weekly`, or `Bi-weekly` cadence.
-   - Tap **Export Expenses (CSV)** in **📤 Backup & Export** and verify the `.csv` opens in your spreadsheet/drive share sheet.
-   - Open **Groups** tab and test **Share All Reminders** when unsettled friend splits exist.
+```powershell
+cd f:\Codec\plutilya
+git add -A
+git commit -m "Stabilize root route redirect, startup safety & Expo SDK 58 versions"
+eas build -p android --profile preview
+```
+
+## 5. Known Issues / Readiness for Web
+- **Mobile Status:** Clean — zero TypeScript errors, 20/20 `expo-doctor` checks passing, root launch deep-link `/` properly routed to `/(tabs)/dashboard`, and startup native hooks guarded against crashes.
+- **Ready for Web Milestone:** Yes. All mobile-only native modules (`modules/notification-listener`, `expo-notifications`, `expo-sharing`, `expo-sqlite`) should be audited/abstracted cleanly where needed when enabling the Web target (`app.json` already specifies `"bundler": "metro"` and `"asyncRoutes": { "web": true }`).

@@ -69,14 +69,18 @@ async function processNotification(n: NotificationData): Promise<void> {
 export function initAutoCapture(): void {
   if (!isAvailable) return;
 
-  // 1. Drain pending queue (captured while backgrounded / closed)
-  const pending = consumePendingNotifications();
-  for (const n of pending) {
-    void processNotification(n);
-  }
+  try {
+    // 1. Drain pending queue (captured while backgrounded / closed)
+    const pending = consumePendingNotifications();
+    for (const n of pending) {
+      void processNotification(n);
+    }
 
-  // 2. Subscribe to real-time events
-  addNotificationListener((data) => {
-    void processNotification(data);
-  });
+    // 2. Subscribe to real-time events
+    addNotificationListener((data) => {
+      void processNotification(data);
+    });
+  } catch {
+    // Never crash app startup if native notification bridge is unavailable
+  }
 }
