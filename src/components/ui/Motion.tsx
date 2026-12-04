@@ -22,50 +22,37 @@ interface FadeSlideInProps {
   style?: StyleProp<ViewStyle>;
 }
 
-/** Smooth spring-assisted staggered entrance animation (Android + Web safe). */
+/** Snappy staggered entrance animation (Android + Web safe). */
 export function FadeSlideIn({
   children,
   delay = 0,
-  distance = 16,
+  distance = 12,
   style,
 }: FadeSlideInProps) {
   const opacity = useRef(new Animated.Value(0)).current;
   const translateY = useRef(new Animated.Value(distance)).current;
-  const scale = useRef(new Animated.Value(0.985)).current;
 
   useEffect(() => {
     Animated.parallel([
       Animated.timing(opacity, {
         toValue: 1,
-        duration: 360,
+        duration: 240,
         delay,
         easing: Easing.out(Easing.cubic),
         useNativeDriver: NATIVE_DRIVER,
       }),
-      Animated.spring(translateY, {
+      Animated.timing(translateY, {
         toValue: 0,
+        duration: 260,
         delay,
-        speed: 18,
-        bounciness: 5,
-        useNativeDriver: NATIVE_DRIVER,
-      }),
-      Animated.spring(scale, {
-        toValue: 1,
-        delay,
-        speed: 18,
-        bounciness: 4,
+        easing: Easing.out(Easing.cubic),
         useNativeDriver: NATIVE_DRIVER,
       }),
     ]).start();
-  }, [delay, opacity, scale, translateY]);
+  }, [delay, opacity, translateY]);
 
   return (
-    <Animated.View
-      style={[
-        style,
-        { opacity, transform: [{ translateY }, { scale }] },
-      ]}
-    >
+    <Animated.View style={[style, { opacity, transform: [{ translateY }] }]}>
       {children}
     </Animated.View>
   );
@@ -80,25 +67,36 @@ interface SpringButtonProps {
   containerStyle?: StyleProp<ViewStyle>;
 }
 
-/** Tactile spring-scale button with subtle web hover lift and bounce feedback. */
+/**
+ * Fluid spring-eased interaction (Aimg/Amicro weightless hover lift + tactile press).
+ */
 export function SpringButton({
   children,
   onPress,
   disabled = false,
-  scaleTo = 0.965,
+  scaleTo = 0.97,
   style,
   containerStyle,
 }: SpringButtonProps) {
+  const liftY = useRef(new Animated.Value(0)).current;
   const scale = useRef(new Animated.Value(1)).current;
   const [hovered, setHovered] = useState(false);
 
-  const springTo = (toValue: number) => {
-    Animated.spring(scale, {
-      toValue,
-      speed: 36,
-      bounciness: 8,
-      useNativeDriver: NATIVE_DRIVER,
-    }).start();
+  const animateTo = (targetY: number, targetScale: number) => {
+    Animated.parallel([
+      Animated.spring(liftY, {
+        toValue: targetY,
+        speed: 30,
+        bounciness: 6,
+        useNativeDriver: NATIVE_DRIVER,
+      }),
+      Animated.spring(scale, {
+        toValue: targetScale,
+        speed: 30,
+        bounciness: 6,
+        useNativeDriver: NATIVE_DRIVER,
+      }),
+    ]).start();
   };
 
   return (
@@ -106,21 +104,22 @@ export function SpringButton({
       onPress={onPress}
       disabled={disabled}
       onPressIn={() => {
-        if (!disabled) springTo(scaleTo);
+        if (!disabled) animateTo(1.5, scaleTo);
       }}
       onPressOut={() => {
-        springTo(hovered && Platform.OS === 'web' && !disabled ? 1.012 : 1);
+        const restY = hovered && Platform.OS === 'web' && !disabled ? -2 : 0;
+        animateTo(restY, 1);
       }}
       onHoverIn={() => {
         if (Platform.OS === 'web' && !disabled) {
           setHovered(true);
-          springTo(1.012);
+          animateTo(-2, 1.006);
         }
       }}
       onHoverOut={() => {
         if (Platform.OS === 'web') {
           setHovered(false);
-          springTo(1);
+          animateTo(0, 1);
         }
       }}
       style={[
@@ -133,7 +132,13 @@ export function SpringButton({
       <Animated.View
         style={[
           style,
-          { transform: [{ scale }], opacity: disabled ? 0.58 : 1 },
+          {
+            transform: [
+              { translateY: liftY },
+              { scale },
+            ],
+            opacity: disabled ? 0.56 : 1,
+          },
         ]}
       >
         {children}
@@ -166,7 +171,7 @@ export function AnimatedCounter({
       return;
     }
 
-    const duration = 480;
+    const duration = 420;
     const startTime = Date.now();
     let frameId = 0;
 
@@ -197,12 +202,12 @@ interface AnimatedBarProps {
   trackColor?: string;
 }
 
-/** Smoothly animated horizontal progress track & fill bar. */
+/** Crisp animated horizontal progress bar. */
 export function AnimatedBar({
   percent,
   color,
-  height = 5,
-  trackColor = 'rgba(255,255,255,0.08)',
+  height = 6,
+  trackColor = 'rgba(220, 216, 207, 0.12)',
 }: AnimatedBarProps) {
   const clamped = Math.max(0, Math.min(100, percent));
   const anim = useRef(new Animated.Value(0)).current;
@@ -210,7 +215,7 @@ export function AnimatedBar({
   useEffect(() => {
     Animated.timing(anim, {
       toValue: clamped,
-      duration: 580,
+      duration: 480,
       easing: Easing.out(Easing.cubic),
       useNativeDriver: false,
     }).start();
@@ -225,9 +230,11 @@ export function AnimatedBar({
     <View
       style={{
         height,
-        borderRadius: height / 2,
+        borderRadius: 4,
         backgroundColor: trackColor,
         overflow: 'hidden',
+        borderWidth: 1,
+        borderColor: 'rgba(220, 216, 207, 0.14)',
       }}
     >
       <Animated.View
@@ -235,17 +242,16 @@ export function AnimatedBar({
           height: '100%',
           width: widthInterpolated,
           backgroundColor: color,
-          borderRadius: height / 2,
         }}
       />
     </View>
   );
 }
 
-/** Gentle pulsing glow beacon for active streaks, live badges & personas. */
+/** Live pulsing indicator dot (e.g. LOCAL SQLITE, Live Streak). */
 export function PulseBeacon({
   color,
-  size = 8,
+  size = 7,
 }: {
   color: string;
   size?: number;
@@ -257,13 +263,13 @@ export function PulseBeacon({
       Animated.sequence([
         Animated.timing(pulse, {
           toValue: 1,
-          duration: 1300,
+          duration: 1200,
           easing: Easing.inOut(Easing.ease),
           useNativeDriver: NATIVE_DRIVER,
         }),
         Animated.timing(pulse, {
           toValue: 0,
-          duration: 1300,
+          duration: 1200,
           easing: Easing.inOut(Easing.ease),
           useNativeDriver: NATIVE_DRIVER,
         }),
@@ -275,11 +281,11 @@ export function PulseBeacon({
 
   const ringScale = pulse.interpolate({
     inputRange: [0, 1],
-    outputRange: [1, 1.9],
+    outputRange: [1, 1.85],
   });
   const ringOpacity = pulse.interpolate({
     inputRange: [0, 1],
-    outputRange: [0.65, 0],
+    outputRange: [0.6, 0],
   });
 
   return (
@@ -314,26 +320,26 @@ export function PulseBeacon({
   );
 }
 
-/** Lazy luxury light-glint sweeping diagonally across Hero Platinum cards. */
+/** Subtle diagonal sheen sweep for primary CTAs & hero highlights. */
 export function ShimmerSweep() {
-  const slide = useRef(new Animated.Value(-260)).current;
+  const slide = useRef(new Animated.Value(-240)).current;
 
   useEffect(() => {
     const loop = Animated.loop(
       Animated.sequence([
-        Animated.delay(2200),
+        Animated.delay(2400),
         Animated.timing(slide, {
-          toValue: 680,
-          duration: 1650,
+          toValue: 640,
+          duration: 1300,
           easing: Easing.inOut(Easing.quad),
           useNativeDriver: NATIVE_DRIVER,
         }),
         Animated.timing(slide, {
-          toValue: -260,
+          toValue: -240,
           duration: 0,
           useNativeDriver: NATIVE_DRIVER,
         }),
-        Animated.delay(2800),
+        Animated.delay(3200),
       ]),
     );
     loop.start();
@@ -351,8 +357,8 @@ export function ShimmerSweep() {
       <LinearGradient
         colors={[
           'rgba(255,255,255,0)',
-          'rgba(255,255,255,0.09)',
-          'rgba(255,148,196,0.12)',
+          'rgba(220,216,207,0.08)',
+          'rgba(221,193,92,0.10)',
           'rgba(255,255,255,0)',
         ]}
         start={{ x: 0, y: 0 }}
@@ -371,23 +377,23 @@ export function AnimatedSwap({
   swapKey: string | number;
   children: ReactNode;
 }) {
-  const opacity = useRef(new Animated.Value(0.2)).current;
-  const translateY = useRef(new Animated.Value(6)).current;
+  const opacity = useRef(new Animated.Value(0.25)).current;
+  const translateY = useRef(new Animated.Value(5)).current;
 
   useEffect(() => {
-    opacity.setValue(0.2);
-    translateY.setValue(6);
+    opacity.setValue(0.25);
+    translateY.setValue(5);
     Animated.parallel([
       Animated.timing(opacity, {
         toValue: 1,
-        duration: 240,
+        duration: 200,
         easing: Easing.out(Easing.cubic),
         useNativeDriver: NATIVE_DRIVER,
       }),
-      Animated.spring(translateY, {
+      Animated.timing(translateY, {
         toValue: 0,
-        speed: 24,
-        bounciness: 4,
+        duration: 200,
+        easing: Easing.out(Easing.cubic),
         useNativeDriver: NATIVE_DRIVER,
       }),
     ]).start();
@@ -406,7 +412,7 @@ const styles = StyleSheet.create({
     top: -60,
     bottom: -60,
     left: 0,
-    width: 150,
+    width: 130,
     zIndex: 0,
   },
   shimmerFill: {

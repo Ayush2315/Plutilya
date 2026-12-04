@@ -6,11 +6,14 @@ import { LinearGradient } from 'expo-linear-gradient';
 import * as SQLite from 'expo-sqlite';
 import { initDatabase } from '../src/db/schema';
 import { initAutoCapture } from '../src/services/autoCapture';
+import { ThemeProvider, useTheme, useThemedStyles } from '../src/context/ThemeContext';
 import { ViceFeedbackProvider } from '../src/context/ViceFeedbackContext';
 import { ViceBackdrop } from '../src/components/ui/ViceArt';
-import { THEME } from '../src/theme/theme';
+import type { AppTheme } from '../src/theme/theme';
 
 function DesktopFrame({ children }: { children: ReactNode }) {
+  const { theme } = useTheme();
+  const styles = useThemedStyles(createStyles);
   if (Platform.OS !== 'web') {
     return (
       <View style={styles.nativeRoot}>
@@ -21,7 +24,7 @@ function DesktopFrame({ children }: { children: ReactNode }) {
   }
   return (
     <LinearGradient
-      colors={THEME.webOuterGradient}
+      colors={theme.webOuterGradient}
       start={{ x: 0, y: 0 }}
       end={{ x: 1, y: 1 }}
       style={styles.webOuter}
@@ -34,7 +37,9 @@ function DesktopFrame({ children }: { children: ReactNode }) {
   );
 }
 
-export default function RootLayout() {
+function RootShell() {
+  const { theme, isDark } = useTheme();
+  const styles = useThemedStyles(createStyles);
   const [db, setDb] = useState<SQLite.SQLiteDatabase | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -66,7 +71,7 @@ export default function RootLayout() {
       <DesktopFrame>
         <View style={styles.center}>
           <Text style={styles.errorText}>DB Error: {error}</Text>
-          <StatusBar style="light" />
+          <StatusBar style={isDark ? 'light' : 'dark'} />
         </View>
       </DesktopFrame>
     );
@@ -76,8 +81,8 @@ export default function RootLayout() {
     return (
       <DesktopFrame>
         <View style={styles.center}>
-          <ActivityIndicator size="large" color={THEME.primaryGlow} />
-          <StatusBar style="light" />
+          <ActivityIndicator size="large" color={theme.primaryGlow} />
+          <StatusBar style={isDark ? 'light' : 'dark'} />
         </View>
       </DesktopFrame>
     );
@@ -88,10 +93,10 @@ export default function RootLayout() {
       <ViceFeedbackProvider>
         <Stack
           screenOptions={{
-            headerStyle: { backgroundColor: THEME.canvas },
-            headerTintColor: THEME.textPrimary,
+            headerStyle: { backgroundColor: theme.sidebar },
+            headerTintColor: theme.textPrimary,
             headerShadowVisible: false,
-            contentStyle: { backgroundColor: THEME.canvas },
+            contentStyle: { backgroundColor: theme.canvas },
           }}
         >
           <Stack.Screen name="index" options={{ headerShown: false }} />
@@ -118,41 +123,45 @@ export default function RootLayout() {
             options={{ title: 'Split Expense', headerShown: true }}
           />
         </Stack>
-        <StatusBar style="light" />
+        <StatusBar style={isDark ? 'light' : 'dark'} />
       </ViceFeedbackProvider>
     </DesktopFrame>
   );
 }
 
-const styles = StyleSheet.create({
-  nativeRoot: {
-    flex: 1,
-    backgroundColor: THEME.canvas,
-  },
-  webOuter: {
-    flex: 1,
-  },
-  webInner: {
-    flex: 1,
-    width: '100%',
-    maxWidth: 1080,
-    alignSelf: 'center',
-    backgroundColor: THEME.canvas,
-    borderLeftWidth: 1,
-    borderRightWidth: 1,
-    borderColor: THEME.border,
-    overflow: 'hidden',
-  },
-  center: {
-    flex: 1,
-    backgroundColor: 'transparent',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  errorText: {
-    color: THEME.danger,
-    fontSize: 16,
-    paddingHorizontal: 24,
-    textAlign: 'center',
-  },
-});
+export default function RootLayout() {
+  return (
+    <ThemeProvider>
+      <RootShell />
+    </ThemeProvider>
+  );
+}
+
+const createStyles = (THEME: AppTheme) =>
+  StyleSheet.create({
+    nativeRoot: {
+      flex: 1,
+      backgroundColor: THEME.canvas,
+    },
+    webOuter: {
+      flex: 1,
+    },
+    webInner: {
+      flex: 1,
+      width: '100%',
+      backgroundColor: THEME.canvas,
+      overflow: 'hidden',
+    },
+    center: {
+      flex: 1,
+      backgroundColor: 'transparent',
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    errorText: {
+      color: THEME.danger,
+      fontSize: 16,
+      paddingHorizontal: 24,
+      textAlign: 'center',
+    },
+  });

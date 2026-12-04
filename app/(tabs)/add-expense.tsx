@@ -49,7 +49,8 @@ import { recordAppCheckinAndEvaluate } from '../../src/services/achievementsEngi
 import { useViceFeedback } from '../../src/context/ViceFeedbackContext';
 import { showNotice } from '../../src/utils/dialogs';
 import type { ExpenseSource, Friend } from '../../src/types/models';
-import { THEME, TABULAR_NUMS, getCategoryTheme } from '../../src/theme/theme';
+import { useTheme, useThemedStyles } from '../../src/context/ThemeContext';
+import { hardShadow, MONO_FONT, TABULAR_NUMS, type AppTheme } from '../../src/theme/theme';
 import { CategoryIcon } from '../../src/components/ui/CategoryIcon';
 import {
   FadeSlideIn,
@@ -76,6 +77,8 @@ export default function AddExpenseScreen() {
   const router = useRouter();
   const { width } = useWindowDimensions();
   const isWide = width >= 860;
+  const { theme: THEME, getCatTheme } = useTheme();
+  const styles = useThemedStyles(createStyles);
   const { celebrateSecrets } = useViceFeedback();
 
   // ── Core fields ──────────────────────────────
@@ -406,7 +409,7 @@ export default function AddExpenseScreen() {
                   colors={THEME.heroGradient}
                   start={{ x: 0, y: 0 }}
                   end={{ x: 1, y: 1 }}
-                  style={styles.amountHeroCard}
+                  style={[styles.amountHeroCard, hardShadow('lg', THEME.yellow)]}
                 >
                   <ViceCardArt />
                   <ShimmerSweep />
@@ -416,7 +419,7 @@ export default function AddExpenseScreen() {
                     <TextInput
                       style={styles.heroAmountInput}
                       placeholder="0.00"
-                      placeholderTextColor="rgba(255,255,255,0.25)"
+                      placeholderTextColor={THEME.textSubtle}
                       keyboardType="numeric"
                       value={amount}
                       onChangeText={setAmount}
@@ -476,7 +479,7 @@ export default function AddExpenseScreen() {
                       style={{ flex: 1 }}
                     >
                       <View style={[styles.scanBtn, styles.demoBtn]}>
-                        <Sparkles size={15} color={THEME.primaryGlow} />
+                        <Sparkles size={15} color={THEME.yellowInk} />
                         <Text style={styles.demoBtnText}>Demo Bill</Text>
                       </View>
                     </SpringButton>
@@ -575,7 +578,7 @@ export default function AddExpenseScreen() {
                   <Text style={styles.label}>Category</Text>
                   <View style={styles.pillGrid}>
                     {CATEGORIES.map((c) => {
-                      const catTheme = getCategoryTheme(c.key);
+                      const catTheme = getCatTheme(c.key);
                       const active = category === c.key;
                       return (
                         <View key={c.key} style={styles.catPillWrap}>
@@ -760,10 +763,10 @@ export default function AddExpenseScreen() {
                       colors={THEME.accentGradient}
                       start={{ x: 0, y: 0 }}
                       end={{ x: 1, y: 0 }}
-                      style={styles.saveBtn}
+                      style={[styles.saveBtn, hardShadow('md')]}
                     >
                       <ShimmerSweep />
-                      <Check size={18} color="#FFFFFF" strokeWidth={2.8} />
+                      <Check size={18} color={THEME.yellowInk} strokeWidth={2.8} />
                       <Text style={styles.saveBtnText}>
                         {saving ? 'Saving…' : 'Save Expense'}
                       </Text>
@@ -779,10 +782,11 @@ export default function AddExpenseScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (THEME: AppTheme) =>
+  StyleSheet.create({
   flex: { flex: 1, backgroundColor: 'transparent' },
   container: { flex: 1, backgroundColor: 'transparent' },
-  content: { padding: 18, paddingBottom: 46 },
+  content: { padding: 20, paddingBottom: 46, maxWidth: 1180, width: '100%', alignSelf: 'center' },
 
   layoutGrid: { flexDirection: 'column', gap: 16 },
   layoutGridWide: { flexDirection: 'row', alignItems: 'flex-start' },
@@ -791,14 +795,15 @@ const styles = StyleSheet.create({
 
   /* Scan card */
   scanCard: {
-    borderRadius: 20,
-    padding: 15,
+    borderRadius: 12,
+    padding: 16,
     marginTop: 14,
   },
   scanTitle: {
+    fontFamily: MONO_FONT,
     color: THEME.textMuted,
     fontSize: 10,
-    fontWeight: '800',
+    fontWeight: '900',
     letterSpacing: 1.1,
     marginBottom: 10,
   },
@@ -809,18 +814,18 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 5,
     backgroundColor: THEME.surfaceElevated,
-    borderRadius: 12,
+    borderRadius: 8,
     paddingHorizontal: 10,
     paddingVertical: 11,
-    borderWidth: 1,
+    borderWidth: 1.5,
     borderColor: THEME.border,
   },
   demoBtn: {
-    backgroundColor: THEME.primaryTint,
-    borderColor: 'rgba(255, 148, 196, 0.36)',
+    backgroundColor: THEME.yellow,
+    borderColor: THEME.ctaBorder,
   },
-  scanBtnText: { color: THEME.textPrimary, fontSize: 12, fontWeight: '700' },
-  demoBtnText: { color: THEME.primaryGlow, fontSize: 12, fontWeight: '800' },
+  scanBtnText: { color: THEME.textPrimary, fontSize: 12, fontWeight: '800' },
+  demoBtnText: { color: THEME.yellowInk, fontSize: 12, fontWeight: '900' },
   previewRow: { flexDirection: 'row', alignItems: 'center', marginTop: 12, gap: 12 },
   previewThumb: {
     width: 44,
@@ -836,13 +841,12 @@ const styles = StyleSheet.create({
 
   /* Hero Amount Card */
   amountHeroCard: {
-    borderRadius: 24,
+    borderRadius: 12,
     paddingVertical: 26,
     paddingHorizontal: 18,
     alignItems: 'center',
-    borderWidth: 1,
-    borderColor: THEME.borderStrong,
-    borderTopColor: THEME.borderSpecular,
+    borderWidth: 2,
+    borderColor: THEME.borderCrisp,
     overflow: 'hidden',
   },
   amountOverline: {
@@ -885,12 +889,12 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   quickAmtPill: {
-    backgroundColor: 'rgba(14, 10, 29, 0.52)',
+    backgroundColor: THEME.field,
     borderRadius: 14,
     paddingHorizontal: 11,
     paddingVertical: 6,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.12)',
+    borderColor: THEME.border,
   },
   quickAmtText: {
     ...TABULAR_NUMS,
@@ -981,7 +985,7 @@ const styles = StyleSheet.create({
 
   /* Itemize */
   itemizeCard: {
-    backgroundColor: 'rgba(14, 10, 29, 0.45)',
+    backgroundColor: THEME.field,
     borderRadius: 16,
     padding: 14,
     marginTop: 18,
@@ -1093,9 +1097,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
-    borderRadius: 16,
-    paddingVertical: 16,
+    borderRadius: 10,
+    paddingVertical: 15,
+    borderWidth: 2,
+    borderColor: THEME.ctaBorder,
     overflow: 'hidden',
   },
-  saveBtnText: { color: '#FFFFFF', fontSize: 16, fontWeight: '900', letterSpacing: 0.2 },
-});
+  saveBtnText: { color: THEME.yellowInk, fontSize: 16, fontWeight: '900', letterSpacing: 0.2 },
+  });

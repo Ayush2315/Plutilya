@@ -1,6 +1,6 @@
 import { View, StyleSheet } from 'react-native';
 import { Utensils, ShoppingBag, Car, Sparkles } from 'lucide-react-native';
-import { getCategoryTheme } from '../../theme/theme';
+import { useTheme } from '../../context/ThemeContext';
 
 interface CategoryIconProps {
   category: string;
@@ -8,13 +8,14 @@ interface CategoryIconProps {
 }
 
 const DIMENSIONS = {
-  sm: { box: 32, icon: 16, radius: 10 },
-  md: { box: 40, icon: 19, radius: 12 },
-  lg: { box: 48, icon: 22, radius: 14 },
+  sm: { box: 32, icon: 16, radius: 8 },
+  md: { box: 40, icon: 19, radius: 10 },
+  lg: { box: 48, icon: 22, radius: 12 },
 };
 
 export function CategoryIcon({ category, size = 'md' }: CategoryIconProps) {
-  const theme = getCategoryTheme(category);
+  const { theme, getCatTheme } = useTheme();
+  const catTheme = getCatTheme(category);
   const dim = DIMENSIONS[size];
   const key = category.toLowerCase();
 
@@ -35,12 +36,12 @@ export function CategoryIcon({ category, size = 'md' }: CategoryIconProps) {
           width: dim.box,
           height: dim.box,
           borderRadius: dim.radius,
-          backgroundColor: theme.bg,
-          borderColor: `${theme.color}33`,
+          backgroundColor: catTheme.color,
+          borderColor: theme.ctaBorder,
         },
       ]}
     >
-      <IconComp size={dim.icon} color={theme.color} strokeWidth={2.2} />
+      <IconComp size={dim.icon} color={catTheme.iconInk} strokeWidth={2.4} />
     </View>
   );
 }
@@ -49,6 +50,6 @@ const styles = StyleSheet.create({
   box: {
     alignItems: 'center',
     justifyContent: 'center',
-    borderWidth: 1,
+    borderWidth: 1.5,
   },
 });

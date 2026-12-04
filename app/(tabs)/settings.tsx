@@ -20,6 +20,8 @@ import {
   Search,
   Save,
   Smartphone,
+  Sun,
+  Moon,
 } from 'lucide-react-native';
 import {
   parseTransactionMessage,
@@ -39,7 +41,8 @@ import { exportExpensesToCsv } from '../../src/services/csvExport';
 import { showNotice } from '../../src/utils/dialogs';
 import { useViceFeedback } from '../../src/context/ViceFeedbackContext';
 import * as NotificationListener from '../../modules/notification-listener';
-import { THEME, TABULAR_NUMS, formatINR, getCategoryTheme } from '../../src/theme/theme';
+import { useTheme, useThemedStyles } from '../../src/context/ThemeContext';
+import { TABULAR_NUMS, formatINR, type AppTheme } from '../../src/theme/theme';
 import { ViceScreen } from '../../src/components/ui/ViceArt';
 
 const GEMINI_KEY_SETTING = 'gemini_api_key';
@@ -52,6 +55,10 @@ const CADENCE_OPTIONS: { key: ReminderCadence; label: string }[] = [
 ];
 
 export default function SettingsScreen() {
+  const { theme: THEME, isDark, setThemeMode, getCatTheme } = useTheme();
+  const styles = useThemedStyles(createStyles);
+  const pillStyles = useThemedStyles(createPillStyles);
+  const rowStyles = useThemedStyles(createRowStyles);
   const { triggerViceTap } = useViceFeedback();
   const [notifAvailable] = useState(NotificationListener.isAvailable);
   const [notifPermission, setNotifPermission] = useState(false);
@@ -202,7 +209,7 @@ export default function SettingsScreen() {
 
   const isWeb = Platform.OS === 'web';
   const cat = result ? CATEGORY_MAP[result.category] : null;
-  const catTheme = result ? getCategoryTheme(result.category) : null;
+  const catTheme = result ? getCatTheme(result.category) : null;
 
   return (
     <ViceScreen>
@@ -211,6 +218,53 @@ export default function SettingsScreen() {
         contentContainerStyle={styles.content}
         keyboardShouldPersistTaps="handled"
       >
+        {/* ── Appearance / Theme Mode ──────────────── */}
+        <View style={styles.card}>
+          <View style={styles.cardHeader}>
+            <View style={styles.titleGroup}>
+              {isDark ? (
+                <Moon size={17} color={THEME.primaryGlow} />
+              ) : (
+                <Sun size={17} color={THEME.primaryGlow} />
+              )}
+              <Text style={styles.cardTitle}>Appearance</Text>
+            </View>
+            <StatusPill
+              label={isDark ? 'Void-Ink Dark' : 'Warm Paper Light'}
+              tone="info"
+            />
+          </View>
+          <Text style={styles.hint}>
+            Switch between Void-Ink × Acid-Lime (Dark) and Warm Alabaster × Terracotta (Light).
+          </Text>
+          <View style={{ flexDirection: 'row', gap: 10 }}>
+            <TouchableOpacity
+              style={[
+                styles.chip,
+                { flex: 1, alignItems: 'center' },
+                isDark && styles.chipActive,
+              ]}
+              onPress={() => setThemeMode('dark')}
+            >
+              <Text style={[styles.chipLabel, isDark && styles.chipLabelActive]}>
+                Dark Mode
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[
+                styles.chip,
+                { flex: 1, alignItems: 'center' },
+                !isDark && styles.chipActive,
+              ]}
+              onPress={() => setThemeMode('light')}
+            >
+              <Text style={[styles.chipLabel, !isDark && styles.chipLabelActive]}>
+                Light Mode
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+
         {isWeb ? (
           <View style={styles.card}>
             <View style={styles.cardHeader}>
@@ -359,10 +413,10 @@ export default function SettingsScreen() {
             disabled={exportingCsv}
           >
             {exportingCsv ? (
-              <ActivityIndicator size="small" color="#09090B" />
+              <ActivityIndicator size="small" color={THEME.mintInk} />
             ) : (
               <>
-                <Download size={15} color="#09090B" strokeWidth={2.5} />
+                <Download size={15} color={THEME.mintInk} strokeWidth={2.5} />
                 <Text style={styles.exportBtnText}>Export Expenses (CSV)</Text>
               </>
             )}
@@ -454,7 +508,7 @@ export default function SettingsScreen() {
           />
 
           <TouchableOpacity style={styles.primaryBtn} onPress={handleParse}>
-            <Search size={15} color="#FFFFFF" />
+            <Search size={15} color={THEME.yellowInk} />
             <Text style={styles.primaryBtnText}>Parse Message</Text>
           </TouchableOpacity>
 
@@ -494,7 +548,7 @@ export default function SettingsScreen() {
                 onPress={handleSave}
                 disabled={saved}
               >
-                <Save size={15} color="#09090B" />
+                <Save size={15} color={THEME.mintInk} />
                 <Text style={styles.saveParsedBtnText}>
                   {saved ? 'Saved to Plutilya' : 'Save to Plutilya'}
                 </Text>
@@ -535,13 +589,15 @@ function StatusPill({
   label: string;
   tone: 'success' | 'warning' | 'info' | 'muted';
 }) {
+  const { theme: THEME } = useTheme();
+  const pillStyles = useThemedStyles(createPillStyles);
   const palette =
     tone === 'success'
-      ? { color: THEME.success, bg: THEME.successBg, border: 'rgba(34,197,94,0.3)' }
+      ? { color: THEME.success, bg: THEME.successBg, border: THEME.success }
       : tone === 'warning'
-        ? { color: THEME.warning, bg: THEME.warningBg, border: 'rgba(245,158,11,0.3)' }
+        ? { color: THEME.warning, bg: THEME.warningBg, border: THEME.warning }
         : tone === 'info'
-          ? { color: THEME.info, bg: THEME.infoBg, border: 'rgba(6,182,212,0.3)' }
+          ? { color: THEME.info, bg: THEME.infoBg, border: THEME.info }
           : { color: THEME.textSecondary, bg: THEME.surfaceElevated, border: THEME.border };
 
   return (
@@ -556,15 +612,16 @@ function StatusPill({
   );
 }
 
-const pillStyles = StyleSheet.create({
-  pill: {
-    borderRadius: 12,
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-    borderWidth: 1,
-  },
-  text: { fontSize: 11, fontWeight: '700' },
-});
+const createPillStyles = (_THEME: AppTheme) =>
+  StyleSheet.create({
+    pill: {
+      borderRadius: 12,
+      paddingHorizontal: 9,
+      paddingVertical: 4,
+      borderWidth: 1,
+    },
+    text: { fontSize: 11, fontWeight: '700' },
+  });
 
 function Row({
   label,
@@ -575,6 +632,7 @@ function Row({
   value: string;
   accent?: string;
 }) {
+  const rowStyles = useThemedStyles(createRowStyles);
   return (
     <View style={rowStyles.row}>
       <Text style={rowStyles.label}>{label}</Text>
@@ -585,26 +643,28 @@ function Row({
   );
 }
 
-const rowStyles = StyleSheet.create({
-  row: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    paddingVertical: 8,
-    borderBottomWidth: 1,
-    borderBottomColor: THEME.border,
-  },
-  label: { color: THEME.textMuted, fontSize: 13 },
-  value: {
-    ...TABULAR_NUMS,
-    color: THEME.textPrimary,
-    fontSize: 13,
-    fontWeight: '700',
-    maxWidth: '60%',
-    textAlign: 'right',
-  },
-});
+const createRowStyles = (THEME: AppTheme) =>
+  StyleSheet.create({
+    row: {
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      paddingVertical: 8,
+      borderBottomWidth: 1,
+      borderBottomColor: THEME.border,
+    },
+    label: { color: THEME.textMuted, fontSize: 13 },
+    value: {
+      ...TABULAR_NUMS,
+      color: THEME.textPrimary,
+      fontSize: 13,
+      fontWeight: '700',
+      maxWidth: '60%',
+      textAlign: 'right',
+    },
+  });
 
-const styles = StyleSheet.create({
+const createStyles = (THEME: AppTheme) =>
+  StyleSheet.create({
   container: { flex: 1, backgroundColor: 'transparent' },
   content: {
     padding: 18,
@@ -649,11 +709,13 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 8,
     backgroundColor: THEME.primary,
-    borderRadius: 12,
+    borderRadius: 10,
     paddingVertical: 12,
     marginTop: 8,
+    borderWidth: 1.5,
+    borderColor: THEME.ctaBorder,
   },
-  primaryBtnText: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' },
+  primaryBtnText: { color: THEME.yellowInk, fontSize: 14, fontWeight: '900' },
 
   acToggleRow: {
     flexDirection: 'row',
@@ -707,7 +769,7 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     paddingVertical: 12,
   },
-  exportBtnText: { color: '#09090B', fontSize: 14, fontWeight: '800' },
+  exportBtnText: { color: THEME.mintInk, fontSize: 14, fontWeight: '800' },
 
   keyRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
   keyInput: {
@@ -723,11 +785,13 @@ const styles = StyleSheet.create({
   },
   saveKeyBtn: {
     backgroundColor: THEME.primary,
-    borderRadius: 11,
+    borderRadius: 10,
     paddingHorizontal: 14,
     paddingVertical: 11,
+    borderWidth: 1.5,
+    borderColor: THEME.ctaBorder,
   },
-  saveKeyBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
+  saveKeyBtnText: { color: THEME.yellowInk, fontSize: 13, fontWeight: '900' },
 
   chipScroll: { marginBottom: 6 },
   chip: {
@@ -793,7 +857,7 @@ const styles = StyleSheet.create({
     marginTop: 14,
   },
   saveParsedBtnDone: { opacity: 0.5 },
-  saveParsedBtnText: { color: '#09090B', fontSize: 14, fontWeight: '800' },
+  saveParsedBtnText: { color: THEME.mintInk, fontSize: 14, fontWeight: '800' },
 
   clearBtn: { alignItems: 'center', marginTop: 12, paddingVertical: 6 },
   clearBtnText: {
@@ -812,4 +876,4 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     letterSpacing: 0.8,
   },
-});
+  });

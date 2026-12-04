@@ -19,11 +19,11 @@ import {
 import { confirmAction } from '../../src/utils/dialogs';
 import { formatShortDate } from '../../src/utils/dateUtils';
 import type { Expense } from '../../src/types/models';
+import { useTheme, useThemedStyles } from '../../src/context/ThemeContext';
 import {
-  THEME,
   TABULAR_NUMS,
   formatINR,
-  getCategoryTheme,
+  type AppTheme,
 } from '../../src/theme/theme';
 import { CategoryIcon } from '../../src/components/ui/CategoryIcon';
 import { EmptyState } from '../../src/components/ui/EmptyState';
@@ -32,9 +32,11 @@ import { ViceScreen } from '../../src/components/ui/ViceArt';
 export default function CategoryDetailScreen() {
   const { name } = useLocalSearchParams<{ name: string }>();
   const router = useRouter();
+  const { theme: THEME, getCatTheme } = useTheme();
+  const styles = useThemedStyles(createStyles);
   const catKey = name ?? 'miscellaneous';
   const cat = CATEGORY_MAP[catKey];
-  const catTheme = getCategoryTheme(catKey);
+  const catTheme = getCatTheme(catKey);
 
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [appBreakdown, setAppBreakdown] = useState<AppBreakdownRow[]>([]);
@@ -150,7 +152,8 @@ export default function CategoryDetailScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (THEME: AppTheme) =>
+  StyleSheet.create({
   container: { flex: 1, backgroundColor: 'transparent' },
   content: {
     padding: 18,
@@ -230,4 +233,4 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     backgroundColor: THEME.dangerBg,
   },
-});
+  });

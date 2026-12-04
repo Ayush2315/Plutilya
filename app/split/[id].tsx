@@ -41,7 +41,8 @@ import { recordAppCheckinAndEvaluate } from '../../src/services/achievementsEngi
 import { useViceFeedback } from '../../src/context/ViceFeedbackContext';
 import { showNotice } from '../../src/utils/dialogs';
 import type { Expense, Friend } from '../../src/types/models';
-import { THEME, TABULAR_NUMS, formatINR } from '../../src/theme/theme';
+import { useTheme, useThemedStyles } from '../../src/context/ThemeContext';
+import { TABULAR_NUMS, formatINR, type AppTheme } from '../../src/theme/theme';
 import { AvatarBadge } from '../../src/components/ui/AvatarBadge';
 import { ViceCardArt, ViceGlassCard, ViceScreen } from '../../src/components/ui/ViceArt';
 import {
@@ -54,6 +55,8 @@ import {
 export default function SplitExpenseScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
+  const { theme: THEME } = useTheme();
+  const styles = useThemedStyles(createStyles);
   const { celebrateSecrets } = useViceFeedback();
   const expenseId = Number(id);
 
@@ -550,7 +553,7 @@ export default function SplitExpenseScreen() {
               style={styles.saveBtn}
             >
               <ShimmerSweep />
-              <Check size={17} color="#FFFFFF" strokeWidth={2.6} />
+              <Check size={17} color={THEME.yellowInk} strokeWidth={2.8} />
               <Text style={styles.saveBtnText}>
                 {saving ? 'Saving…' : 'Save Split'}
               </Text>
@@ -574,6 +577,8 @@ function StepPill({
   active: boolean;
   done: boolean;
 }) {
+  const { theme: THEME } = useTheme();
+  const styles = useThemedStyles(createStyles);
   return (
     <View style={[styles.stepPill, active && styles.stepPillActive]}>
       <View
@@ -583,10 +588,17 @@ function StepPill({
             ? { backgroundColor: THEME.success }
             : active
               ? { backgroundColor: THEME.primary }
-              : { backgroundColor: 'rgba(255,255,255,0.08)' },
+              : { backgroundColor: THEME.surfaceHighlight },
         ]}
       >
-        <Text style={styles.stepNumText}>{done ? '✓' : num}</Text>
+        <Text
+          style={[
+            styles.stepNumText,
+            (done || active) && { color: THEME.yellowInk },
+          ]}
+        >
+          {done ? '✓' : num}
+        </Text>
       </View>
       <Text style={[styles.stepLabel, active && { color: THEME.textPrimary }]}>
         {label}
@@ -595,7 +607,8 @@ function StepPill({
   );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (THEME: AppTheme) =>
+  StyleSheet.create({
   container: { flex: 1, backgroundColor: 'transparent' },
   content: {
     padding: 18,
@@ -640,7 +653,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  stepNumText: { color: '#FFFFFF', fontSize: 10, fontWeight: '800' },
+  stepNumText: { color: THEME.textSecondary, fontSize: 10, fontWeight: '800' },
   stepLabel: { color: THEME.textMuted, fontSize: 12, fontWeight: '700' },
   stepArrow: {
     flex: 1,
@@ -876,8 +889,10 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 8,
     paddingVertical: 16,
-    borderRadius: 16,
+    borderRadius: 10,
+    borderWidth: 2,
+    borderColor: THEME.ctaBorder,
     overflow: 'hidden',
   },
-  saveBtnText: { color: '#FFFFFF', fontSize: 16, fontWeight: '800' },
-});
+  saveBtnText: { color: THEME.yellowInk, fontSize: 16, fontWeight: '900' },
+  });

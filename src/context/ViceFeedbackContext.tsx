@@ -27,7 +27,8 @@ import {
   registerDialogHandlers,
   type ConfirmDialogRequest,
 } from '../utils/dialogs';
-import { THEME } from '../theme/theme';
+import { useTheme, useThemedStyles } from './ThemeContext';
+import type { AppTheme } from '../theme/theme';
 
 interface BannerPayload {
   overline: string;
@@ -58,6 +59,8 @@ export function useViceFeedback() {
 const NATIVE_DRIVER = Platform.OS !== 'web';
 
 export function ViceFeedbackProvider({ children }: { children: ReactNode }) {
+  const { theme: THEME } = useTheme();
+  const styles = useThemedStyles(createStyles);
   const [unlockVersion, setUnlockVersion] = useState(0);
   const [queue, setQueue] = useState<BannerPayload[]>([]);
   const [active, setActive] = useState<BannerPayload | null>(null);
@@ -213,11 +216,11 @@ export function ViceFeedbackProvider({ children }: { children: ReactNode }) {
             >
               <View style={styles.iconRing}>
                 {active.xp ? (
-                  <Trophy size={18} color={THEME.gold} />
+                  <Trophy size={18} color={THEME.yellowInk} />
                 ) : active.kind === 'notice' ? (
-                  <CheckCircle2 size={18} color={THEME.teal} />
+                  <CheckCircle2 size={18} color={THEME.yellowInk} />
                 ) : (
-                  <Sparkles size={18} color={THEME.primaryGlow} />
+                  <Sparkles size={18} color={THEME.yellowInk} />
                 )}
               </View>
               <View style={styles.bannerBody}>
@@ -290,9 +293,10 @@ export function ViceFeedbackProvider({ children }: { children: ReactNode }) {
   );
 }
 
-const styles = StyleSheet.create({
-  root: { flex: 1 },
-  bannerWrap: {
+const createStyles = (THEME: AppTheme) =>
+  StyleSheet.create({
+    root: { flex: 1 },
+    bannerWrap: {
     position: 'absolute',
     top: 68,
     left: 14,
@@ -303,20 +307,23 @@ const styles = StyleSheet.create({
   bannerCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    borderRadius: 16,
+    borderRadius: 12,
     padding: 13,
-    borderWidth: 1,
-    borderColor: THEME.primaryGlow,
+    borderWidth: 2,
+    borderColor: THEME.borderCrisp,
     gap: 10,
     elevation: 12,
+    maxWidth: 520,
+    alignSelf: 'center',
+    width: '100%',
   },
   iconRing: {
     width: 38,
     height: 38,
-    borderRadius: 19,
-    backgroundColor: 'rgba(255,95,162,0.16)',
-    borderWidth: 1,
-    borderColor: 'rgba(255,140,192,0.38)',
+    borderRadius: 10,
+    backgroundColor: THEME.yellow,
+    borderWidth: 1.5,
+    borderColor: '#111111',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -354,28 +361,28 @@ const styles = StyleSheet.create({
 
   confirmOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(8,5,16,0.78)',
+    backgroundColor: 'rgba(10,10,9,0.8)',
     alignItems: 'center',
     justifyContent: 'center',
     padding: 20,
   },
   confirmCard: {
     width: '100%',
-    maxWidth: 360,
-    backgroundColor: THEME.surfaceElevated,
-    borderRadius: 22,
+    maxWidth: 380,
+    backgroundColor: THEME.surface,
+    borderRadius: 12,
     padding: 22,
     alignItems: 'center',
-    borderWidth: 1,
-    borderColor: THEME.borderStrong,
+    borderWidth: 2,
+    borderColor: THEME.borderCrisp,
   },
   confirmIconRing: {
     width: 48,
     height: 48,
-    borderRadius: 24,
+    borderRadius: 10,
     backgroundColor: THEME.dangerBg,
-    borderWidth: 1,
-    borderColor: 'rgba(251,113,133,0.4)',
+    borderWidth: 1.5,
+    borderColor: THEME.danger,
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 12,
@@ -424,4 +431,4 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '800',
   },
-});
+  });

@@ -50,7 +50,8 @@ import { useViceFeedback } from '../../src/context/ViceFeedbackContext';
 import { confirmAction, showNotice } from '../../src/utils/dialogs';
 import { shareText } from '../../src/utils/shareText';
 import type { Friend } from '../../src/types/models';
-import { GLASS_BLUR, THEME, TABULAR_NUMS, formatINR } from '../../src/theme/theme';
+import { useTheme, useThemedStyles } from '../../src/context/ThemeContext';
+import { GLASS_BLUR, hardShadow, MONO_FONT, TABULAR_NUMS, formatINR, type AppTheme } from '../../src/theme/theme';
 import { AvatarBadge } from '../../src/components/ui/AvatarBadge';
 import { EmptyState } from '../../src/components/ui/EmptyState';
 import {
@@ -64,18 +65,18 @@ import { ViceCardArt, ViceGlassCard, ViceScreen } from '../../src/components/ui/
 
 type Tab = 'groups' | 'friends';
 
-function toneColors(tone: PersonaTone) {
+function toneColors(tone: PersonaTone, THEME: AppTheme) {
   if (tone === 'danger') {
-    return { color: THEME.danger, bg: THEME.dangerBg, border: 'rgba(251,113,133,0.4)' };
+    return { color: THEME.danger, bg: THEME.dangerBg, border: THEME.danger };
   }
   if (tone === 'warning' || tone === 'gold') {
-    return { color: THEME.gold, bg: THEME.goldTint, border: 'rgba(255,209,102,0.4)' };
+    return { color: THEME.gold, bg: THEME.goldTint, border: THEME.gold };
   }
   if (tone === 'teal') {
-    return { color: THEME.teal, bg: THEME.tealTint, border: 'rgba(46,230,197,0.4)' };
+    return { color: THEME.teal, bg: THEME.tealTint, border: THEME.teal };
   }
   if (tone === 'primary') {
-    return { color: THEME.primaryGlow, bg: THEME.primaryTint, border: 'rgba(255,148,196,0.4)' };
+    return { color: THEME.primaryGlow, bg: THEME.primaryTint, border: THEME.primary };
   }
   return { color: THEME.textSecondary, bg: THEME.surfaceElevated, border: THEME.border };
 }
@@ -84,6 +85,8 @@ export default function GroupsScreen() {
   const router = useRouter();
   const { width } = useWindowDimensions();
   const isWide = width >= 860;
+  const { theme: THEME } = useTheme();
+  const styles = useThemedStyles(createStyles);
   const { celebrateSecrets } = useViceFeedback();
   const [tab, setTab] = useState<Tab>('groups');
 
@@ -200,7 +203,7 @@ export default function GroupsScreen() {
     iOweTotal: ledger.iOweTotal,
     settledCount: ledger.settledCount,
   });
-  const userTone = toneColors(userPersona.tone);
+  const userTone = toneColors(userPersona.tone, THEME);
   const ledgerByFriendId = new Map(
     ledger.friendLedgers.map((fl) => [fl.friend_id, fl]),
   );
@@ -215,7 +218,11 @@ export default function GroupsScreen() {
               colors={THEME.duesGradient}
               start={{ x: 0, y: 0 }}
               end={{ x: 1, y: 1 }}
-              style={[styles.duesBanner, isWide && styles.duesBannerWide]}
+              style={[
+                styles.duesBanner,
+                isWide && styles.duesBannerWide,
+                hardShadow('md', THEME.violet),
+              ]}
             >
               <ViceCardArt />
               <ShimmerSweep />
@@ -270,7 +277,7 @@ export default function GroupsScreen() {
               {pendingDues.length > 0 && (
                 <SpringButton onPress={handleShareAllDues} style={{ marginTop: 12 }}>
                   <View style={styles.shareAllBtn}>
-                    <Share2 size={14} color="#FFFFFF" />
+                    <Share2 size={14} color={THEME.mintInk} />
                     <Text style={styles.shareAllBtnText}>Remind All Pending</Text>
                   </View>
                 </SpringButton>
@@ -358,7 +365,7 @@ export default function GroupsScreen() {
                     end={{ x: 1, y: 0 }}
                     style={styles.fab}
                   >
-                    <Users size={16} color="#FFFFFF" />
+                    <Users size={16} color={THEME.yellowInk} />
                     <Text style={styles.fabText}>New Group</Text>
                   </LinearGradient>
                 </SpringButton>
@@ -397,7 +404,7 @@ export default function GroupsScreen() {
                     settled_volume: 0,
                   };
                   const fp = evaluateFriendPersona(stats);
-                  const fpColors = toneColors(fp.tone);
+                  const fpColors = toneColors(fp.tone, THEME);
 
                   return (
                     <FadeSlideIn delay={Math.min(200, index * 40)} distance={10}>
@@ -457,7 +464,7 @@ export default function GroupsScreen() {
                     end={{ x: 1, y: 0 }}
                     style={styles.fab}
                   >
-                    <UserPlus size={16} color="#FFFFFF" />
+                    <UserPlus size={16} color={THEME.yellowInk} />
                     <Text style={styles.fabText}>Add Friend</Text>
                   </LinearGradient>
                 </SpringButton>
@@ -476,7 +483,7 @@ export default function GroupsScreen() {
           <View style={styles.centerOverlay}>
             {inspectedFriend && (() => {
               const fp = evaluateFriendPersona(inspectedFriend);
-              const fpColors = toneColors(fp.tone);
+              const fpColors = toneColors(fp.tone, THEME);
               return (
                 <View style={styles.inspectCard}>
                   <TouchableOpacity
@@ -534,10 +541,11 @@ export default function GroupsScreen() {
                         setInspectedFriend(null);
                         await shareText(msg, `Remind ${inspectedFriend.friend_name}`);
                       }}
-                      style={{ width: '100%', marginTop: 14 }}
+                      containerStyle={{ width: '100%', marginTop: 14 }}
+                      style={{ width: '100%' }}
                     >
                       <View style={styles.inspectShareBtn}>
-                        <Share2 size={15} color="#FFFFFF" />
+                        <Share2 size={15} color={THEME.mintInk} />
                         <Text style={styles.inspectShareText}>Send Nudge</Text>
                       </View>
                     </SpringButton>
@@ -677,12 +685,16 @@ export default function GroupsScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (THEME: AppTheme) =>
+  StyleSheet.create({
   container: { flex: 1, backgroundColor: 'transparent' },
   containerWide: {
     flexDirection: 'row',
-    padding: 18,
+    padding: 20,
     gap: 18,
+    maxWidth: 1180,
+    width: '100%',
+    alignSelf: 'center',
   },
   leftCol: {
     width: '38%',
@@ -696,10 +708,9 @@ const styles = StyleSheet.create({
     marginHorizontal: 16,
     marginTop: 14,
     padding: 18,
-    borderRadius: 24,
-    borderWidth: 1,
-    borderColor: THEME.borderStrong,
-    borderTopColor: THEME.borderSpecular,
+    borderRadius: 12,
+    borderWidth: 2,
+    borderColor: THEME.borderCrisp,
     overflow: 'hidden',
   },
   duesBannerWide: {
@@ -762,11 +773,11 @@ const styles = StyleSheet.create({
   },
   roastWrap: {
     marginTop: 14,
-    backgroundColor: 'rgba(14, 10, 29, 0.5)',
+    backgroundColor: THEME.field,
     borderRadius: 14,
     padding: 12,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.08)',
+    borderColor: THEME.border,
   },
   personaRoast: {
     color: THEME.textSecondary,
@@ -780,11 +791,13 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 6,
     backgroundColor: THEME.whatsapp,
-    borderRadius: 12,
+    borderRadius: 10,
     paddingHorizontal: 14,
     paddingVertical: 10,
+    borderWidth: 1.5,
+    borderColor: THEME.ctaBorder,
   },
-  shareAllBtnText: { color: '#FFFFFF', fontSize: 12, fontWeight: '800' },
+  shareAllBtnText: { color: THEME.mintInk, fontSize: 12, fontWeight: '900' },
 
   segRow: {
     flexDirection: 'row',
@@ -803,9 +816,9 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     alignItems: 'center',
   },
-  segBtnActive: { backgroundColor: THEME.primary },
+  segBtnActive: { backgroundColor: THEME.yellow, borderWidth: 1.5, borderColor: THEME.ctaBorder },
   segText: { color: THEME.textMuted, fontSize: 13, fontWeight: '700' },
-  segTextActive: { color: '#FFFFFF', fontWeight: '800' },
+  segTextActive: { color: THEME.yellowInk, fontWeight: '900' },
 
   listContent: { padding: 16, paddingBottom: 100 },
 
@@ -858,16 +871,18 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     paddingHorizontal: 20,
-    paddingVertical: 14,
-    borderRadius: 28,
+    paddingVertical: 13,
+    borderRadius: 10,
+    borderWidth: 2,
+    borderColor: THEME.ctaBorder,
     elevation: 6,
   },
-  fabText: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' },
+  fabText: { color: THEME.yellowInk, fontSize: 14, fontWeight: '900' },
 
   /* Friend Inspect Sheet */
   centerOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(6, 4, 14, 0.82)',
+    backgroundColor: THEME.overlayBg,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 20,
@@ -937,15 +952,18 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 8,
     backgroundColor: THEME.whatsapp,
-    borderRadius: 14,
+    borderRadius: 10,
+    paddingHorizontal: 18,
     paddingVertical: 13,
+    borderWidth: 1.5,
+    borderColor: THEME.ctaBorder,
   },
-  inspectShareText: { color: '#FFFFFF', fontSize: 13, fontWeight: '800' },
+  inspectShareText: { color: THEME.mintInk, fontSize: 13, fontWeight: '900' },
 
   /* Modals */
   modalOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(6, 4, 14, 0.82)',
+    backgroundColor: THEME.overlayBg,
     justifyContent: 'center',
     paddingHorizontal: 18,
   },
@@ -1025,10 +1043,12 @@ const styles = StyleSheet.create({
   cancelBtnText: { color: THEME.textSecondary, fontSize: 14, fontWeight: '700' },
   saveBtn: {
     flex: 1,
-    backgroundColor: THEME.primary,
-    borderRadius: 12,
+    backgroundColor: THEME.yellow,
+    borderRadius: 10,
     paddingVertical: 13,
     alignItems: 'center',
+    borderWidth: 1.5,
+    borderColor: THEME.ctaBorder,
   },
-  saveBtnText: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' },
-});
+  saveBtnText: { color: THEME.yellowInk, fontSize: 14, fontWeight: '900' },
+  });

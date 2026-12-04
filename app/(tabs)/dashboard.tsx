@@ -7,31 +7,36 @@ import {
   Modal,
   ScrollView,
   StyleSheet,
+  Platform,
   useWindowDimensions,
 } from 'react-native';
 import { useRouter, useFocusEffect } from 'expo-router';
-import { LinearGradient } from 'expo-linear-gradient';
 import {
+  ArrowRight,
+  CheckCircle2,
   ChevronRight,
-  Receipt,
-  Sparkles,
-  Trophy,
+  Download,
   Flame,
   Lock,
-  CheckCircle2,
-  X,
-  Wallet,
-  ArrowUpRight,
   Plus,
   Radio,
+  Receipt,
+  ScanLine,
+  Sparkles,
+  Trophy,
+  Users,
+  Wallet,
+  X,
 } from 'lucide-react-native';
 import { CATEGORIES, CATEGORY_MAP } from '../../src/constants/categories';
 import {
   getCategorySummary,
   getCategorySummaryForRange,
   getCategorySummarySince,
+  getDailySpendHeatmap,
   getRecentExpenses,
   type CategorySummaryRow,
+  type DailySpendRow,
 } from '../../src/db/expensesRepo';
 import { getGlobalLedgerSummary, type GlobalLedgerSummary } from '../../src/db/splitsRepo';
 import {
@@ -39,23 +44,27 @@ import {
   recordAppCheckinAndEvaluate,
   type GoalsSnapshot,
 } from '../../src/services/achievementsEngine';
+import { exportExpensesToCsv } from '../../src/services/csvExport';
 import { GTA6_QUOTES, evaluateUserPersona } from '../../src/services/vicePersona';
 import { useViceFeedback } from '../../src/context/ViceFeedbackContext';
+import { showNotice } from '../../src/utils/dialogs';
 import {
   formatShortDate,
   getLocalMonthUtcRange,
   getLocalWeekStartUtc,
 } from '../../src/utils/dateUtils';
 import type { Expense } from '../../src/types/models';
+import { useTheme, useThemedStyles } from '../../src/context/ThemeContext';
 import {
-  GLASS_BLUR,
-  THEME,
+  hardShadow,
+  MONO_FONT,
   TABULAR_NUMS,
   formatINR,
-  getCategoryTheme,
+  type AppTheme,
 } from '../../src/theme/theme';
 import { CategoryIcon } from '../../src/components/ui/CategoryIcon';
 import { SpendDonutChart } from '../../src/components/ui/SpendDonutChart';
+import { SpendHeatmap } from '../../src/components/ui/SpendHeatmap';
 import { EmptyState } from '../../src/components/ui/EmptyState';
 import {
   AnimatedBar,
@@ -63,7 +72,6 @@ import {
   AnimatedSwap,
   FadeSlideIn,
   PulseBeacon,
-  ShimmerSweep,
   SpringButton,
 } from '../../src/components/ui/Motion';
 import { ViceCardArt, ViceGlassCard, ViceScreen } from '../../src/components/ui/ViceArt';
@@ -71,7 +79,7 @@ import { ViceCardArt, ViceGlassCard, ViceScreen } from '../../src/components/ui/
 type TimeFilter = 'week' | 'month' | 'all';
 
 const FILTERS: { key: TimeFilter; label: string }[] = [
-  { key: 'week', label: 'Week' },
+  { key: 'week', label: '7D' },
   { key: 'month', label: 'Month' },
   { key: 'all', label: 'All' },
 ];
@@ -86,7 +94,10 @@ const SOURCE_LABELS: Record<string, string> = {
 export default function DashboardScreen() {
   const router = useRouter();
   const { width } = useWindowDimensions();
-  const isWide = width >= 860;
+  const isWide = width >= 900;
+  const isUltraWide = width >= 1120;
+  const { theme: THEME, getCatTheme } = useTheme();
+  const styles = useThemedStyles(createStyles);
   const { unlockVersion, celebrateSecrets, triggerViceTap } = useViceFeedback();
 
   const [filter, setFilter] = useState<TimeFilter>('month');
@@ -101,6 +112,7 @@ export default function DashboardScreen() {
     friendLedgers: [],
   });
   const [goals, setGoals] = useState<GoalsSnapshot | null>(null);
+  const [heatmap, setHeatmap] = useState<DailySpendRow[]>([]);
   const [quoteIdx, setQuoteIdx] = useState(0);
   const [showTrophies, setShowTrophies] = useState(false);
 
@@ -116,14 +128,16 @@ export default function DashboardScreen() {
       return getCategorySummary();
     })();
 
-    const [cats, rec, globalLedger] = await Promise.all([
+    const [cats, rec, globalLedger, dailyRows] = await Promise.all([
       summaryPromise,
       getRecentExpenses(6),
       getGlobalLedgerSummary(),
+      getDailySpendHeatmap(84),
     ]);
     setSummaries(cats);
     setRecent(rec);
     setLedger(globalLedger);
+    setHeatmap(dailyRows);
 
     const unlocked = await recordAppCheckinAndEvaluate({
       justCheckedDuesIOwe: globalLedger.iOweTotal,
@@ -150,12 +164,12 @@ export default function DashboardScreen() {
 
   const catData = CATEGORIES.map((c) => {
     const row = summaries.find((s) => s.category === c.key);
-    const theme = getCategoryTheme(c.key);
+    const catTheme = getCatTheme(c.key);
     return {
       key: c.key,
       label: c.label,
-      color: theme.color,
-      bg: theme.bg,
+      color: catTheme.color,
+      bg: catTheme.bg,
       total: row?.total ?? 0,
       count: row?.count ?? 0,
     };
@@ -172,10 +186,10 @@ export default function DashboardScreen() {
     persona.tone === 'danger'
       ? THEME.danger
       : persona.tone === 'gold'
-        ? THEME.gold
+        ? THEME.yellow
         : persona.tone === 'teal'
-          ? THEME.teal
-          : THEME.primaryGlow;
+          ? THEME.mint
+          : THEME.violet;
 
   const rankPct = goals
     ? Math.min(100, Math.round((goals.respectXp / Math.max(1, goals.nextRankXp)) * 100))
@@ -191,200 +205,277 @@ export default function DashboardScreen() {
           keyExtractor={(item) => String(item.id)}
           ListHeaderComponent={
             <>
-              {/* ═══ Top Bento Row: Hero Platinum + Respect Goals ═══ */}
+              {/* ═══ ZONE 1: Asymmetric Pretty-Brutalist Hero Grid ═══ */}
               <View style={[styles.bentoRow, isWide && styles.bentoRowWide]}>
-                <FadeSlideIn delay={0} style={isWide ? styles.bentoLeft : undefined}>
-                  <LinearGradient
-                    colors={THEME.heroGradient}
-                    start={{ x: 0, y: 0 }}
-                    end={{ x: 1, y: 1 }}
-                    style={styles.heroCard}
+                {/* Left: Brutalist Hero Ledger Statement Card */}
+                <FadeSlideIn delay={0} style={isWide ? styles.heroLeft : undefined}>
+                  <View
+                    style={[
+                      styles.heroStatementCard,
+                      hardShadow('lg', THEME.yellow),
+                    ]}
                   >
                     <ViceCardArt />
-                    <ShimmerSweep />
 
-                    <View style={styles.heroTopRow}>
+                    <View style={styles.statusRow}>
+                      <View style={styles.statusLeft}>
+                        <PulseBeacon color={THEME.mint} size={5} />
+                        <Text style={styles.statusMono}>
+                          LOCAL SQLITE · ZERO CLOUD
+                        </Text>
+                      </View>
                       <SpringButton onPress={() => void triggerViceTap()}>
-                        <View style={styles.viceTag}>
-                          <PulseBeacon color={THEME.primary} size={6} />
-                          <Sparkles size={11} color={THEME.primaryGlow} />
+                        <View style={[styles.viceTag, hardShadow('sm', THEME.ctaBorder)]}>
+                          <Sparkles size={11} color={THEME.yellowInk} />
                           <Text style={styles.viceTagText}>LEONIDA EDITION</Text>
                         </View>
                       </SpringButton>
-
-                      <View style={styles.filterBar}>
-                        {FILTERS.map((f) => {
-                          const active = filter === f.key;
-                          return (
-                            <SpringButton
-                              key={f.key}
-                              onPress={() => setFilter(f.key)}
-                              scaleTo={0.94}
-                            >
-                              <View
-                                style={[
-                                  styles.filterPill,
-                                  active && styles.filterPillActive,
-                                ]}
-                              >
-                                <Text
-                                  style={[
-                                    styles.filterPillText,
-                                    active && styles.filterPillTextActive,
-                                  ]}
-                                >
-                                  {f.label}
-                                </Text>
-                              </View>
-                            </SpringButton>
-                          );
-                        })}
-                      </View>
                     </View>
 
-                    <View style={styles.heroMiddle}>
-                      <Text style={styles.heroOverline}>TOTAL SPEND</Text>
+                    <Text style={[styles.heroHeadline, isWide && styles.heroHeadlineWide]}>
+                      Spend sharp.{'\n'}
+                      <Text style={styles.heroHeadlineMuted}>Split without drama.</Text>
+                    </Text>
+
+                    {/* Spend Readout + Inline Timeframe Toggle */}
+                    <View style={styles.spendBox}>
+                      <View style={styles.spendTopRow}>
+                        <Text style={styles.spendOverline}>
+                          TOTAL SPEND · {totalTxns} {totalTxns === 1 ? 'TXN' : 'TXNS'}
+                        </Text>
+                        <View style={styles.filterBar}>
+                          {FILTERS.map((f) => {
+                            const active = filter === f.key;
+                            return (
+                              <SpringButton
+                                key={f.key}
+                                onPress={() => setFilter(f.key)}
+                                scaleTo={0.95}
+                              >
+                                <View
+                                  style={[
+                                    styles.filterPill,
+                                    active && styles.filterPillActive,
+                                  ]}
+                                >
+                                  <Text
+                                    style={[
+                                      styles.filterPillText,
+                                      active && styles.filterPillTextActive,
+                                    ]}
+                                  >
+                                    {f.label}
+                                  </Text>
+                                </View>
+                              </SpringButton>
+                            );
+                          })}
+                        </View>
+                      </View>
+
                       <AnimatedCounter
                         value={grandTotal}
                         formatter={(v) => formatINR(v)}
                         style={styles.heroAmount}
                       />
+                    </View>
 
-                      <View style={styles.statPillsRow}>
-                        <View style={styles.statPill}>
-                          <Receipt size={13} color={THEME.violet} />
-                          <Text style={styles.statPillText}>
-                            {totalTxns} {totalTxns === 1 ? 'Txn' : 'Txns'}
-                          </Text>
+                    {/* Bottom Action Strip */}
+                    <View style={styles.heroActionsRow}>
+                      <SpringButton onPress={() => router.navigate('/(tabs)/add-expense')}>
+                        <View style={[styles.ctaLime, hardShadow('sm', THEME.textPrimary)]}>
+                          <Plus size={15} color={THEME.yellowInk} strokeWidth={2.8} />
+                          <Text style={styles.ctaLimeText}>Log Expense</Text>
                         </View>
+                      </SpringButton>
 
-                        <SpringButton
-                          onPress={() => router.navigate('/(tabs)/groups')}
-                        >
+                      <SpringButton onPress={() => router.navigate('/(tabs)/groups')}>
+                        <View style={[styles.ctaDark, hardShadow('sm', '#32323A')]}>
+                          <Users size={15} color={THEME.textPrimary} />
+                          <Text style={styles.ctaDarkText}>Squad & Dues</Text>
+                        </View>
+                      </SpringButton>
+
+                      <SpringButton onPress={() => router.navigate('/(tabs)/settings')}>
+                        <View style={styles.ctaGhost}>
+                          <ScanLine size={14} color={THEME.mint} />
+                          <Text style={styles.ctaGhostText}>SMS Lab</Text>
+                        </View>
+                      </SpringButton>
+                    </View>
+                  </View>
+                </FadeSlideIn>
+
+                {/* Right: Squad Pulse Card + Vice Rank Goals Card */}
+                <View style={isWide ? styles.heroRight : undefined}>
+                  <FadeSlideIn delay={50}>
+                    <View
+                      style={[
+                        styles.squadCard,
+                        hardShadow('md', THEME.violet),
+                      ]}
+                    >
+                      <View style={styles.squadTopRow}>
+                        <Text style={styles.squadOverline}>SQUAD PULSE</Text>
+                        <SpringButton onPress={() => router.navigate('/(tabs)/groups')}>
                           <View
                             style={[
-                              styles.statPill,
-                              {
-                                borderColor: `${personaAccent}55`,
-                                backgroundColor: 'rgba(255,255,255,0.06)',
-                              },
+                              styles.personaPill,
+                              { borderColor: personaAccent },
                             ]}
                           >
-                            <Wallet size={13} color={personaAccent} />
-                            <Text style={[styles.statPillText, { color: personaAccent }]}>
+                            <Wallet size={12} color={personaAccent} />
+                            <Text style={[styles.personaText, { color: personaAccent }]}>
                               {persona.badge}
                             </Text>
-                            <ArrowUpRight size={12} color={personaAccent} />
+                            <ArrowRight size={11} color={personaAccent} />
                           </View>
                         </SpringButton>
                       </View>
-                    </View>
 
-                    {/* Interactive Animated GTA 6 Quote Bar */}
-                    <SpringButton
-                      onPress={() => setQuoteIdx((i) => i + 1)}
-                      scaleTo={0.985}
-                    >
-                      <View style={styles.quoteBox}>
-                        <AnimatedSwap swapKey={quoteIdx}>
-                          <View style={styles.quoteTop}>
-                            <View style={styles.quoteLive}>
-                              <Radio size={11} color={THEME.gold} />
-                              <Text style={styles.quoteTag}>{currentQuote.tag}</Text>
-                            </View>
-                            <Text style={styles.quoteSpeaker}>
-                              {currentQuote.speaker} · Tap next
-                            </Text>
-                          </View>
-                          <Text style={styles.quoteText}>{currentQuote.quote}</Text>
-                        </AnimatedSwap>
-                      </View>
-                    </SpringButton>
-                  </LinearGradient>
-                </FadeSlideIn>
-
-                {/* ── Leonida Respect & Daily Goals Card ── */}
-                {goals && (
-                  <FadeSlideIn delay={70} style={isWide ? styles.bentoRight : undefined}>
-                    <SpringButton
-                      onPress={() => setShowTrophies(true)}
-                      scaleTo={0.98}
-                      containerStyle={{ flex: 1 }}
-                      style={{ flex: 1 }}
-                    >
-                      <ViceGlassCard style={styles.goalsCard}>
-                        <View style={styles.goalsTopRow}>
-                          <View style={styles.rankGroup}>
-                            <View style={styles.trophyCircle}>
-                              <Trophy size={18} color={THEME.gold} />
-                            </View>
-                            <View>
-                              <Text style={styles.goalsOverline}>VICE RANK</Text>
-                              <Text style={styles.rankTitle}>{goals.rankTitle}</Text>
-                            </View>
-                          </View>
-
-                          <View style={styles.streakBadge}>
-                            <PulseBeacon color={THEME.gold} size={5} />
-                            <Flame size={13} color={THEME.gold} />
-                            <Text style={styles.streakText}>{goals.streakDays}d</Text>
-                          </View>
-                        </View>
-
-                        <View style={styles.xpWrap}>
-                          <View style={styles.xpHeaderRow}>
-                            <Text style={styles.xpVal}>
-                              {goals.respectXp}{' '}
-                              <Text style={styles.xpDenom}>/ {goals.nextRankXp} Respect</Text>
-                            </Text>
-                            <Text style={styles.xpPct}>{rankPct}%</Text>
-                          </View>
-                          <AnimatedBar
-                            percent={rankPct}
-                            color={THEME.primary}
-                            height={7}
+                      <View style={styles.ledgerPair}>
+                        <View style={styles.ledgerCol}>
+                          <Text style={styles.ledgerCap}>OWED TO YOU</Text>
+                          <AnimatedCounter
+                            value={ledger.owedToMeTotal}
+                            formatter={(v) => formatINR(v)}
+                            style={[styles.ledgerAmt, { color: THEME.mint }]}
                           />
                         </View>
+                        <View style={styles.ledgerDivider} />
+                        <View style={styles.ledgerCol}>
+                          <Text style={styles.ledgerCap}>YOU OWE</Text>
+                          <AnimatedCounter
+                            value={ledger.iOweTotal}
+                            formatter={(v) => formatINR(v)}
+                            style={[
+                              styles.ledgerAmt,
+                              {
+                                color:
+                                  ledger.iOweTotal > 0
+                                    ? THEME.sunsetOrange
+                                    : THEME.textSecondary,
+                              },
+                            ]}
+                          />
+                        </View>
+                      </View>
 
-                        <View style={styles.goalMiniRow}>
-                          {goals.visibleGoals.map((g) => (
-                            <View
-                              key={g.id}
-                              style={[
-                                styles.goalChip,
-                                g.completed && styles.goalChipDone,
-                              ]}
-                            >
-                              <Text
-                                style={[
-                                  styles.goalChipText,
-                                  g.completed && { color: THEME.teal },
-                                ]}
-                                numberOfLines={1}
-                              >
-                                {g.completed ? '✓ ' : '○ '}
-                                {g.title}
+                      {/* GTA 6 Radio Ticker */}
+                      <SpringButton
+                        onPress={() => setQuoteIdx((i) => i + 1)}
+                        scaleTo={0.985}
+                        style={{ marginTop: 12 }}
+                      >
+                        <View style={styles.quoteBox}>
+                          <AnimatedSwap swapKey={quoteIdx}>
+                            <View style={styles.quoteTop}>
+                              <View style={styles.quoteLive}>
+                                <Radio size={11} color={THEME.yellow} />
+                                <Text style={styles.quoteTag}>{currentQuote.tag}</Text>
+                              </View>
+                              <Text style={styles.quoteSpeaker}>
+                                {currentQuote.speaker} · Tap
                               </Text>
                             </View>
-                          ))}
+                            <Text style={styles.quoteText}>{currentQuote.quote}</Text>
+                          </AnimatedSwap>
                         </View>
-
-                        <View style={styles.goalsFooter}>
-                          <Text style={styles.goalsFooterText}>
-                            {goals.unlockedSecrets.length}/{goals.totalSecretCount} Secret
-                            Trophies Found
-                          </Text>
-                          <ChevronRight size={15} color={THEME.primaryGlow} />
-                        </View>
-                      </ViceGlassCard>
-                    </SpringButton>
+                      </SpringButton>
+                    </View>
                   </FadeSlideIn>
-                )}
+
+                  {goals && (
+                    <FadeSlideIn delay={90} style={{ marginTop: 14 }}>
+                      <SpringButton onPress={() => setShowTrophies(true)} scaleTo={0.985}>
+                        <ViceGlassCard style={styles.goalsCard}>
+                          <View style={styles.goalsTopRow}>
+                            <View style={styles.rankGroup}>
+                              <View style={styles.trophyBox}>
+                                <Trophy size={16} color={THEME.yellowInk} strokeWidth={2.5} />
+                              </View>
+                              <View>
+                                <Text style={styles.goalsOverline}>VICE RANK</Text>
+                                <Text style={styles.rankTitle}>{goals.rankTitle}</Text>
+                              </View>
+                            </View>
+
+                            <View style={styles.streakBadge}>
+                              <Flame size={13} color={THEME.sunsetOrange} />
+                              <Text style={styles.streakText}>{goals.streakDays}d</Text>
+                            </View>
+                          </View>
+
+                          <View style={styles.xpWrap}>
+                            <View style={styles.xpHeaderRow}>
+                              <Text style={styles.xpVal}>
+                                {goals.respectXp}{' '}
+                                <Text style={styles.xpDenom}>
+                                  / {goals.nextRankXp} Respect
+                                </Text>
+                              </Text>
+                              <Text style={styles.xpPct}>{rankPct}%</Text>
+                            </View>
+                            <AnimatedBar
+                              percent={rankPct}
+                              color={THEME.yellow}
+                              height={6}
+                            />
+                          </View>
+
+                          <View style={styles.goalMiniRow}>
+                            {goals.visibleGoals.map((g) => (
+                              <View
+                                key={g.id}
+                                style={[
+                                  styles.goalChip,
+                                  g.completed && styles.goalChipDone,
+                                ]}
+                              >
+                                <Text
+                                  style={[
+                                    styles.goalChipText,
+                                    g.completed && { color: THEME.mint },
+                                  ]}
+                                  numberOfLines={1}
+                                >
+                                  {g.completed ? '✓ ' : '○ '}
+                                  {g.title}
+                                </Text>
+                              </View>
+                            ))}
+                          </View>
+
+                          <View style={styles.goalsFooter}>
+                            <Text style={styles.goalsFooterText}>
+                              {goals.unlockedSecrets.length}/{goals.totalSecretCount} Secret
+                              Trophies Found
+                            </Text>
+                            <ChevronRight size={15} color={THEME.yellow} />
+                          </View>
+                        </ViceGlassCard>
+                      </SpringButton>
+                    </FadeSlideIn>
+                  )}
+                </View>
               </View>
 
-              {/* ═══ Middle Bento Row: Donut Analytics + Category Matrix ═══ */}
-              <View style={[styles.bentoRow, isWide && styles.bentoRowWide, { marginTop: 16 }]}>
-                <FadeSlideIn delay={130} style={isWide ? styles.donutCol : undefined}>
+              {/* ═══ ZONE 2: Analytics Trio (Donut + Categories + Spend Pulse Heatmap) ═══ */}
+              <View style={styles.sectionHeader}>
+                <Text style={styles.sectionTitle}>ANALYTICS & PULSE</Text>
+                <Text style={styles.sectionHint}>Tap categories or heatmap cells</Text>
+              </View>
+
+              <View
+                style={[
+                  styles.analyticsRow,
+                  isWide && styles.analyticsRowWide,
+                ]}
+              >
+                <FadeSlideIn
+                  delay={120}
+                  style={isUltraWide ? styles.donutColWide : isWide ? styles.donutCol : undefined}
+                >
                   <ViceGlassCard style={styles.breakdownCard}>
                     <View style={styles.cardHeaderRow}>
                       <View>
@@ -394,10 +485,10 @@ export default function DashboardScreen() {
                       <View style={styles.periodPill}>
                         <Text style={styles.cardCaption}>
                           {filter === 'week'
-                            ? 'Last 7 days'
+                            ? 'LAST 7D'
                             : filter === 'month'
-                              ? 'This month'
-                              : 'Lifetime'}
+                              ? 'THIS MONTH'
+                              : 'LIFETIME'}
                         </Text>
                       </View>
                     </View>
@@ -405,11 +496,10 @@ export default function DashboardScreen() {
                   </ViceGlassCard>
                 </FadeSlideIn>
 
-                <FadeSlideIn delay={170} style={isWide ? styles.catsCol : undefined}>
-                  <View style={styles.sectionHeaderInline}>
-                    <Text style={styles.sectionTitle}>Categories</Text>
-                    <Text style={styles.sectionHint}>Tap to inspect apps</Text>
-                  </View>
+                <FadeSlideIn
+                  delay={150}
+                  style={isUltraWide ? styles.catsColWide : isWide ? styles.catsCol : undefined}
+                >
                   <View style={styles.catGrid}>
                     {catData.map((c) => {
                       const pct =
@@ -422,18 +512,15 @@ export default function DashboardScreen() {
                             }
                           >
                             <ViceGlassCard style={styles.catCard}>
+                              <View
+                                style={[
+                                  styles.catTopAccent,
+                                  { backgroundColor: c.color },
+                                ]}
+                              />
                               <View style={styles.catTopRow}>
                                 <CategoryIcon category={c.key} size="sm" />
-                                <View
-                                  style={[
-                                    styles.catPctPill,
-                                    { backgroundColor: c.bg },
-                                  ]}
-                                >
-                                  <Text style={[styles.catPct, { color: c.color }]}>
-                                    {pct}%
-                                  </Text>
-                                </View>
+                                <ArrowRight size={14} color={THEME.textMuted} />
                               </View>
 
                               <Text style={styles.catLabel}>{c.label}</Text>
@@ -443,7 +530,9 @@ export default function DashboardScreen() {
                                 <Text style={styles.catCount}>
                                   {c.count} txn{c.count !== 1 ? 's' : ''}
                                 </Text>
-                                <ChevronRight size={14} color={THEME.textMuted} />
+                                <Text style={[styles.catPct, { color: c.color }]}>
+                                  {pct}%
+                                </Text>
                               </View>
 
                               <AnimatedBar percent={pct} color={c.color} height={5} />
@@ -454,21 +543,133 @@ export default function DashboardScreen() {
                     })}
                   </View>
                 </FadeSlideIn>
+
+                <FadeSlideIn
+                  delay={180}
+                  style={isUltraWide ? styles.heatmapColWide : undefined}
+                >
+                  <SpendHeatmap data={heatmap} />
+                </FadeSlideIn>
               </View>
 
-              {/* ═══ Recent Drops Header ═══ */}
+              {/* ═══ ZONE 3: Quick Utilities (Aimg-inspired Open > cards) ═══ */}
               <View style={styles.sectionHeader}>
-                <Text style={styles.sectionTitle}>Recent Activity</Text>
+                <Text style={styles.sectionTitle}>QUICK UTILITIES</Text>
+                <Text style={styles.sectionHint}>1-tap local tools</Text>
+              </View>
+              <View style={styles.toolsGrid}>
+                <View style={styles.toolCell}>
+                  <SpringButton onPress={() => router.navigate('/(tabs)/add-expense')}>
+                    <ViceGlassCard style={styles.toolCard}>
+                      <View>
+                        <Text style={styles.toolTitle}>Itemize & Scan</Text>
+                        <Text style={styles.toolSub}>
+                          OCR receipt extraction or line-by-line split.
+                        </Text>
+                      </View>
+                      <View style={styles.toolBottom}>
+                        <View style={[styles.toolIcon, { backgroundColor: THEME.yellow }]}>
+                          <Plus size={15} color={THEME.yellowInk} strokeWidth={2.6} />
+                        </View>
+                        <View style={styles.openPill}>
+                          <Text style={styles.openPillText}>Open</Text>
+                          <ChevronRight size={12} color={THEME.textSecondary} />
+                        </View>
+                      </View>
+                    </ViceGlassCard>
+                  </SpringButton>
+                </View>
+
+                <View style={styles.toolCell}>
+                  <SpringButton onPress={() => router.navigate('/(tabs)/groups')}>
+                    <ViceGlassCard style={styles.toolCard}>
+                      <View>
+                        <Text style={styles.toolTitle}>Squad Ledger</Text>
+                        <Text style={styles.toolSub}>
+                          Group balances, net dues & Gen-Z roasts.
+                        </Text>
+                      </View>
+                      <View style={styles.toolBottom}>
+                        <View style={[styles.toolIcon, { backgroundColor: THEME.violet }]}>
+                          <Users size={15} color="#FAF7F0" strokeWidth={2.4} />
+                        </View>
+                        <View style={styles.openPill}>
+                          <Text style={styles.openPillText}>Open</Text>
+                          <ChevronRight size={12} color={THEME.textSecondary} />
+                        </View>
+                      </View>
+                    </ViceGlassCard>
+                  </SpringButton>
+                </View>
+
+                <View style={styles.toolCell}>
+                  <SpringButton
+                    onPress={() => {
+                      void exportExpensesToCsv().then((res) => {
+                        if (res.exported && Platform.OS === 'web') {
+                          showNotice('CSV Exported', res.message);
+                        } else if (!res.exported) {
+                          showNotice('Export Notice', res.message);
+                        }
+                      });
+                    }}
+                  >
+                    <ViceGlassCard style={styles.toolCard}>
+                      <View>
+                        <Text style={styles.toolTitle}>Export CSV</Text>
+                        <Text style={styles.toolSub}>
+                          Download full local SQLite ledger as CSV.
+                        </Text>
+                      </View>
+                      <View style={styles.toolBottom}>
+                        <View style={[styles.toolIcon, { backgroundColor: THEME.mint }]}>
+                          <Download size={15} color={THEME.mintInk} strokeWidth={2.4} />
+                        </View>
+                        <View style={styles.openPill}>
+                          <Text style={styles.openPillText}>Open</Text>
+                          <ChevronRight size={12} color={THEME.textSecondary} />
+                        </View>
+                      </View>
+                    </ViceGlassCard>
+                  </SpringButton>
+                </View>
+
+                <View style={styles.toolCell}>
+                  <SpringButton onPress={() => setShowTrophies(true)}>
+                    <ViceGlassCard style={styles.toolCard}>
+                      <View>
+                        <Text style={styles.toolTitle}>Secret Trophies</Text>
+                        <Text style={styles.toolSub}>
+                          Daily missions, Respect XP & hidden unlocks.
+                        </Text>
+                      </View>
+                      <View style={styles.toolBottom}>
+                        <View style={[styles.toolIcon, { backgroundColor: THEME.sunsetOrange }]}>
+                          <Trophy size={15} color="#FAF7F0" strokeWidth={2.4} />
+                        </View>
+                        <View style={styles.openPill}>
+                          <Text style={styles.openPillText}>Open</Text>
+                          <ChevronRight size={12} color={THEME.textSecondary} />
+                        </View>
+                      </View>
+                    </ViceGlassCard>
+                  </SpringButton>
+                </View>
+              </View>
+
+              {/* ═══ Recent Activity Header ═══ */}
+              <View style={styles.sectionHeader}>
+                <Text style={styles.sectionTitle}>RECENT ACTIVITY</Text>
                 <SpringButton onPress={() => router.navigate('/(tabs)/add-expense')}>
-                  <View style={styles.quickAddBtn}>
-                    <Plus size={13} color={THEME.primaryGlow} strokeWidth={2.6} />
+                  <View style={[styles.quickAddBtn, hardShadow('sm', THEME.ctaBorder)]}>
+                    <Plus size={12} color={THEME.yellowInk} strokeWidth={2.8} />
                     <Text style={styles.quickAddText}>New Drop</Text>
                   </View>
                 </SpringButton>
               </View>
               {recent.length === 0 && (
                 <EmptyState
-                  icon={<Receipt size={24} color={THEME.primaryGlow} />}
+                  icon={<Receipt size={24} color={THEME.yellow} />}
                   title="No expenses recorded yet"
                   subtitle="Track manual spends, scan bills, or capture UPI alerts."
                   ctaLabel="Add Expense"
@@ -478,7 +679,7 @@ export default function DashboardScreen() {
             </>
           }
           renderItem={({ item, index }) => (
-            <FadeSlideIn delay={Math.min(260, 180 + index * 35)} distance={10}>
+            <FadeSlideIn delay={Math.min(200, 100 + index * 25)} distance={8}>
               <RecentRow
                 expense={item}
                 onPress={() =>
@@ -489,7 +690,7 @@ export default function DashboardScreen() {
           )}
         />
 
-        {/* ═══ Daily Goals & Unlocked Secrets Modal ═══ */}
+        {/* ═══ Missions & Trophies Modal ═══ */}
         <Modal
           visible={showTrophies}
           transparent
@@ -497,7 +698,7 @@ export default function DashboardScreen() {
           onRequestClose={() => setShowTrophies(false)}
         >
           <View style={styles.modalOverlay}>
-            <View style={styles.modalSheet}>
+            <View style={[styles.modalSheet, hardShadow('lg', THEME.yellow)]}>
               <View style={styles.modalHeader}>
                 <View>
                   <Text style={styles.modalTitle}>Missions & Trophies</Text>
@@ -510,7 +711,7 @@ export default function DashboardScreen() {
                   onPress={() => setShowTrophies(false)}
                   style={styles.modalClose}
                 >
-                  <X size={18} color={THEME.textSecondary} />
+                  <X size={18} color={THEME.textPrimary} />
                 </TouchableOpacity>
               </View>
 
@@ -527,7 +728,7 @@ export default function DashboardScreen() {
                         <View style={styles.goalTitleWrap}>
                           <CheckCircle2
                             size={15}
-                            color={g.completed ? THEME.teal : THEME.textMuted}
+                            color={g.completed ? THEME.mint : THEME.textMuted}
                           />
                           <Text style={styles.goalTitle}>{g.title}</Text>
                         </View>
@@ -538,7 +739,7 @@ export default function DashboardScreen() {
                         <View style={{ flex: 1 }}>
                           <AnimatedBar
                             percent={pct}
-                            color={g.completed ? THEME.teal : THEME.primaryGlow}
+                            color={g.completed ? THEME.mint : THEME.yellow}
                             height={6}
                           />
                         </View>
@@ -562,7 +763,7 @@ export default function DashboardScreen() {
                   goals.unlockedSecrets.map((s) => (
                     <View key={s.id} style={styles.secretCard}>
                       <View style={styles.secretTop}>
-                        <Trophy size={15} color={THEME.gold} />
+                        <Trophy size={15} color={THEME.yellowInk} />
                         <Text style={styles.secretTitle}>{s.title}</Text>
                         <Text style={styles.secretXp}>+{s.xp} XP</Text>
                       </View>
@@ -595,13 +796,15 @@ function RecentRow({
   expense: Expense;
   onPress: () => void;
 }) {
+  const { theme: THEME, getCatTheme } = useTheme();
+  const styles = useThemedStyles(createStyles);
   const cat = CATEGORY_MAP[expense.category];
-  const catTheme = getCategoryTheme(expense.category);
+  const catTheme = getCatTheme(expense.category);
   const badgeText =
     expense.app_name || SOURCE_LABELS[expense.source] || expense.source;
 
   return (
-    <SpringButton onPress={onPress} scaleTo={0.985}>
+    <SpringButton onPress={onPress} scaleTo={0.99}>
       <ViceGlassCard style={styles.row}>
         <CategoryIcon category={expense.category} size="md" />
         <View style={styles.rowMid}>
@@ -622,150 +825,253 @@ function RecentRow({
         </View>
         <View style={styles.rowRight}>
           <Text style={styles.rowAmount}>{formatINR(expense.amount)}</Text>
-          <ChevronRight size={14} color={THEME.textMuted} />
+          <ChevronRight size={15} color={THEME.textMuted} />
         </View>
       </ViceGlassCard>
     </SpringButton>
   );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (THEME: AppTheme) =>
+  StyleSheet.create({
   container: { flex: 1, backgroundColor: 'transparent' },
-  content: { padding: 18, paddingBottom: 42 },
-
-  /* Responsive Bento Grid */
-  bentoRow: {
-    flexDirection: 'column',
-    gap: 14,
-  },
-  bentoRowWide: {
-    flexDirection: 'row',
-    alignItems: 'stretch',
-  },
-  bentoLeft: { flex: 1.25 },
-  bentoRight: { flex: 0.95 },
-  donutCol: { flex: 0.92 },
-  catsCol: { flex: 1.18 },
-
-  /* Hero Platinum Card */
-  heroCard: {
-    flex: 1,
-    borderRadius: 24,
+  content: {
     padding: 20,
-    borderWidth: 1,
-    borderColor: THEME.borderStrong,
-    borderTopColor: THEME.borderSpecular,
+    paddingBottom: 44,
+    maxWidth: 1220,
+    width: '100%',
+    alignSelf: 'center',
+  },
+
+  bentoRow: { flexDirection: 'column', gap: 16 },
+  bentoRowWide: { flexDirection: 'row', alignItems: 'stretch' },
+  heroLeft: { flex: 1.2 },
+  heroRight: { flex: 0.9 },
+
+  /* Hero Statement Brutalist Card */
+  heroStatementCard: {
+    flex: 1,
+    backgroundColor: THEME.surface,
+    borderRadius: 16,
+    padding: 20,
+    borderWidth: 2,
+    borderColor: THEME.borderCrisp,
     overflow: 'hidden',
     justifyContent: 'space-between',
   },
-  heroTopRow: {
+  statusRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
     flexWrap: 'wrap',
     gap: 8,
   },
+  statusLeft: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  statusMono: {
+    fontFamily: MONO_FONT,
+    color: THEME.textMuted,
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 1,
+  },
   viceTag: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    backgroundColor: 'rgba(255, 95, 162, 0.16)',
-    borderRadius: 16,
+    backgroundColor: THEME.yellow,
+    borderRadius: 99,
     paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderWidth: 1,
-    borderColor: 'rgba(255, 148, 196, 0.35)',
+    paddingVertical: 4,
+    borderWidth: 1.5,
+    borderColor: THEME.ctaBorder,
   },
   viceTagText: {
-    color: THEME.primaryGlow,
+    fontFamily: MONO_FONT,
+    color: THEME.yellowInk,
+    fontSize: 10,
+    fontWeight: '900',
+    letterSpacing: 0.8,
+  },
+  heroHeadline: {
+    color: THEME.textPrimary,
+    fontSize: 30,
+    fontWeight: '900',
+    lineHeight: 36,
+    letterSpacing: -1.1,
+    marginTop: 16,
+  },
+  heroHeadlineWide: {
+    fontSize: 40,
+    lineHeight: 46,
+    letterSpacing: -1.6,
+  },
+  heroHeadlineMuted: {
+    color: THEME.textMuted,
+    fontWeight: '800',
+  },
+  spendBox: {
+    marginTop: 18,
+    backgroundColor: THEME.field,
+    borderRadius: 12,
+    padding: 16,
+    borderWidth: 1.5,
+    borderColor: THEME.border,
+  },
+  spendTopRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  spendOverline: {
+    fontFamily: MONO_FONT,
+    color: THEME.textSecondary,
     fontSize: 10,
     fontWeight: '900',
     letterSpacing: 1.1,
   },
   filterBar: {
     flexDirection: 'row',
-    backgroundColor: 'rgba(14, 10, 29, 0.56)',
-    borderRadius: 12,
-    padding: 3,
+    backgroundColor: THEME.surface,
+    borderRadius: 8,
+    padding: 2,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.08)',
+    borderColor: THEME.border,
     gap: 2,
   },
-  filterPill: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 9,
-  },
-  filterPillActive: {
-    backgroundColor: THEME.primary,
-  },
-  filterPillText: { color: THEME.textMuted, fontSize: 11, fontWeight: '700' },
-  filterPillTextActive: { color: '#FFFFFF', fontWeight: '800' },
-
-  heroMiddle: {
-    marginTop: 18,
-  },
-  heroOverline: {
-    color: THEME.textSecondary,
-    fontSize: 10,
-    fontWeight: '800',
-    letterSpacing: 1.6,
-    opacity: 0.85,
-  },
+  filterPill: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 6 },
+  filterPillActive: { backgroundColor: THEME.yellow },
+  filterPillText: { color: THEME.textMuted, fontSize: 11, fontWeight: '800' },
+  filterPillTextActive: { color: THEME.yellowInk, fontWeight: '900' },
   heroAmount: {
     ...TABULAR_NUMS,
-    color: THEME.textPrimary,
-    fontSize: 42,
+    color: THEME.yellow,
+    fontSize: 44,
     fontWeight: '900',
-    marginTop: 4,
-    letterSpacing: -1.4,
+    marginTop: 8,
+    letterSpacing: -1.5,
   },
-  statPillsRow: {
+  heroActionsRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 8,
-    marginTop: 12,
+    gap: 10,
+    marginTop: 18,
   },
-  statPill: {
+  ctaLime: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: 'rgba(255,255,255,0.08)',
-    borderRadius: 16,
-    paddingHorizontal: 11,
-    paddingVertical: 6,
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.12)',
+    backgroundColor: THEME.yellow,
+    borderRadius: 8,
+    paddingHorizontal: 15,
+    paddingVertical: 10,
+    borderWidth: 1.5,
+    borderColor: THEME.ctaBorder,
   },
-  statPillText: {
+  ctaLimeText: { color: THEME.yellowInk, fontSize: 13, fontWeight: '900' },
+  ctaDark: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: THEME.field,
+    borderRadius: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderWidth: 1.5,
+    borderColor: THEME.borderCrisp,
+  },
+  ctaDarkText: { color: THEME.textPrimary, fontSize: 13, fontWeight: '800' },
+  ctaGhost: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: THEME.field,
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderWidth: 1,
+    borderColor: THEME.border,
+  },
+  ctaGhostText: { color: THEME.mint, fontSize: 12, fontWeight: '800' },
+
+  /* Squad Pulse Brutalist Card */
+  squadCard: {
+    backgroundColor: THEME.surface,
+    borderRadius: 14,
+    padding: 16,
+    borderWidth: 2,
+    borderColor: THEME.violet,
+  },
+  squadTopRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 8,
+  },
+  squadOverline: {
+    fontFamily: MONO_FONT,
+    color: THEME.violet,
+    fontSize: 10,
+    fontWeight: '900',
+    letterSpacing: 1.1,
+  },
+  personaPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: THEME.field,
+    borderRadius: 99,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderWidth: 1.5,
+  },
+  personaText: { fontSize: 11, fontWeight: '900' },
+  ledgerPair: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 14,
+    gap: 12,
+  },
+  ledgerCol: { flex: 1 },
+  ledgerDivider: { width: 1, height: 32, backgroundColor: THEME.border },
+  ledgerCap: {
+    fontFamily: MONO_FONT,
+    color: THEME.textMuted,
+    fontSize: 9,
+    fontWeight: '900',
+    letterSpacing: 1,
+  },
+  ledgerAmt: {
     ...TABULAR_NUMS,
-    color: THEME.textPrimary,
-    fontSize: 12,
-    fontWeight: '700',
+    fontSize: 22,
+    fontWeight: '900',
+    marginTop: 3,
+    letterSpacing: -0.5,
   },
 
   quoteBox: {
-    marginTop: 16,
-    backgroundColor: 'rgba(14, 10, 29, 0.56)',
-    borderRadius: 16,
-    padding: 13,
+    backgroundColor: THEME.field,
+    borderRadius: 10,
+    padding: 12,
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.08)',
+    borderColor: THEME.border,
   },
   quoteTop: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 5,
+    marginBottom: 4,
   },
   quoteLive: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   quoteTag: {
-    color: THEME.gold,
+    fontFamily: MONO_FONT,
+    color: THEME.yellow,
     fontSize: 9,
     fontWeight: '900',
     letterSpacing: 1,
   },
-  quoteSpeaker: { color: THEME.textMuted, fontSize: 10, fontWeight: '600' },
+  quoteSpeaker: { color: THEME.textMuted, fontSize: 10, fontWeight: '700' },
   quoteText: {
     color: THEME.textSecondary,
     fontSize: 12,
@@ -774,209 +1080,153 @@ const styles = StyleSheet.create({
   },
 
   /* Goals Card */
-  goalsCard: {
-    flex: 1,
-    padding: 18,
-    justifyContent: 'space-between',
-  },
+  goalsCard: { padding: 16 },
   goalsTopRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
   },
-  rankGroup: { flexDirection: 'row', alignItems: 'center', gap: 11 },
-  trophyCircle: {
-    width: 40,
-    height: 40,
-    borderRadius: 14,
-    backgroundColor: THEME.goldTint,
-    borderWidth: 1,
-    borderColor: 'rgba(255, 209, 102, 0.34)',
+  rankGroup: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  trophyBox: {
+    width: 34,
+    height: 34,
+    borderRadius: 8,
+    backgroundColor: THEME.yellow,
+    borderWidth: 1.5,
+    borderColor: THEME.ctaBorder,
     alignItems: 'center',
     justifyContent: 'center',
   },
   goalsOverline: {
+    fontFamily: MONO_FONT,
     color: THEME.textMuted,
     fontSize: 9,
-    fontWeight: '800',
-    letterSpacing: 1.2,
-  },
-  rankTitle: {
-    color: THEME.textPrimary,
-    fontSize: 16,
     fontWeight: '900',
-    marginTop: 1,
+    letterSpacing: 1,
   },
+  rankTitle: { color: THEME.textPrimary, fontSize: 15, fontWeight: '900' },
   streakBadge: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    backgroundColor: THEME.goldTint,
-    borderRadius: 14,
-    paddingHorizontal: 10,
+    backgroundColor: THEME.field,
+    borderRadius: 8,
+    paddingHorizontal: 9,
     paddingVertical: 5,
     borderWidth: 1,
-    borderColor: 'rgba(255, 209, 102, 0.3)',
+    borderColor: THEME.sunsetOrange,
   },
   streakText: {
     ...TABULAR_NUMS,
-    color: THEME.gold,
+    fontFamily: MONO_FONT,
+    color: THEME.sunsetOrange,
     fontSize: 12,
     fontWeight: '900',
   },
-  xpWrap: {
-    marginTop: 14,
-    gap: 6,
-  },
-  xpHeaderRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  xpVal: {
-    ...TABULAR_NUMS,
-    color: THEME.textPrimary,
-    fontSize: 12,
-    fontWeight: '800',
-  },
-  xpDenom: {
-    color: THEME.textMuted,
-    fontWeight: '600',
-  },
-  xpPct: {
-    ...TABULAR_NUMS,
-    color: THEME.primaryGlow,
-    fontSize: 11,
-    fontWeight: '800',
-  },
-  goalMiniRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 7,
-    marginTop: 14,
-  },
+  xpWrap: { marginTop: 12, gap: 6 },
+  xpHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  xpVal: { ...TABULAR_NUMS, color: THEME.textPrimary, fontSize: 12, fontWeight: '800' },
+  xpDenom: { color: THEME.textMuted, fontWeight: '600' },
+  xpPct: { ...TABULAR_NUMS, fontFamily: MONO_FONT, color: THEME.yellow, fontSize: 11, fontWeight: '900' },
+  goalMiniRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 12 },
   goalChip: {
-    backgroundColor: THEME.surfaceHighlight,
-    borderRadius: 10,
-    paddingHorizontal: 9,
-    paddingVertical: 6,
+    backgroundColor: THEME.field,
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
     borderWidth: 1,
     borderColor: THEME.border,
   },
-  goalChipDone: {
-    backgroundColor: THEME.tealTint,
-    borderColor: 'rgba(46, 230, 197, 0.34)',
-  },
+  goalChipDone: { borderColor: THEME.mint, backgroundColor: THEME.tealTint },
   goalChipText: { color: THEME.textSecondary, fontSize: 11, fontWeight: '700' },
   goalsFooter: {
-    marginTop: 14,
-    paddingTop: 11,
+    marginTop: 12,
+    paddingTop: 10,
     borderTopWidth: 1,
     borderTopColor: THEME.border,
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
   },
-  goalsFooterText: {
-    color: THEME.textSecondary,
-    fontSize: 11,
-    fontWeight: '700',
-  },
+  goalsFooterText: { color: THEME.textSecondary, fontSize: 11, fontWeight: '700' },
 
-  /* Donut Card */
-  breakdownCard: {
-    flex: 1,
-    padding: 18,
-    justifyContent: 'space-between',
-  },
+  /* Analytics Trio */
+  analyticsRow: { flexDirection: 'column', gap: 14 },
+  analyticsRowWide: { flexDirection: 'row', alignItems: 'stretch', flexWrap: 'wrap' },
+  donutCol: { flex: 0.9 },
+  catsCol: { flex: 1.1 },
+  donutColWide: { flex: 0.92, minWidth: 280 },
+  catsColWide: { flex: 1.08, minWidth: 320 },
+  heatmapColWide: { flex: 1.0, minWidth: 320 },
+
+  breakdownCard: { padding: 18, justifyContent: 'space-between', flex: 1 },
   cardHeaderRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'flex-start',
     marginBottom: 14,
   },
-  cardTitle: { color: THEME.textPrimary, fontSize: 16, fontWeight: '800' },
+  cardTitle: { color: THEME.textPrimary, fontSize: 16, fontWeight: '900' },
   cardSubHint: { color: THEME.textMuted, fontSize: 11, marginTop: 2 },
   periodPill: {
-    backgroundColor: THEME.surfaceHighlight,
-    borderRadius: 10,
-    paddingHorizontal: 9,
+    backgroundColor: THEME.field,
+    borderRadius: 6,
+    paddingHorizontal: 8,
     paddingVertical: 4,
     borderWidth: 1,
     borderColor: THEME.border,
   },
-  cardCaption: { color: THEME.textSecondary, fontSize: 11, fontWeight: '700' },
-
-  /* Category Matrix */
-  sectionHeaderInline: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'baseline',
-    marginBottom: 10,
+  cardCaption: {
+    fontFamily: MONO_FONT,
+    color: THEME.textSecondary,
+    fontSize: 10,
+    fontWeight: '900',
   },
+
   sectionHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginTop: 22,
-    marginBottom: 11,
+    marginTop: 24,
+    marginBottom: 10,
   },
   sectionTitle: {
+    fontFamily: MONO_FONT,
     color: THEME.textPrimary,
-    fontSize: 16,
-    fontWeight: '800',
-    letterSpacing: -0.2,
+    fontSize: 11,
+    fontWeight: '900',
+    letterSpacing: 1.2,
   },
   sectionHint: { color: THEME.textMuted, fontSize: 11, fontWeight: '600' },
   quickAddBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    backgroundColor: THEME.primaryTint,
-    borderRadius: 12,
-    paddingHorizontal: 11,
-    paddingVertical: 6,
-    borderWidth: 1,
-    borderColor: 'rgba(255, 148, 196, 0.35)',
+    backgroundColor: THEME.yellow,
+    borderRadius: 7,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderWidth: 1.5,
+    borderColor: THEME.ctaBorder,
   },
-  quickAddText: {
-    color: THEME.primaryGlow,
-    fontSize: 11,
-    fontWeight: '800',
+  quickAddText: { color: THEME.yellowInk, fontSize: 11, fontWeight: '900' },
+
+  catGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  catCellWrap: { width: '48.2%', flexGrow: 1 },
+  catCard: { padding: 14, overflow: 'hidden' },
+  catTopAccent: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: 3,
   },
-  catGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 10,
-  },
-  catCellWrap: {
-    width: '48.4%',
-    flexGrow: 1,
-  },
-  catCard: {
-    borderRadius: 20,
-    padding: 15,
-  },
-  catTopRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  catPctPill: {
-    borderRadius: 10,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-  },
-  catLabel: {
-    color: THEME.textSecondary,
-    fontSize: 12,
-    fontWeight: '700',
-    marginTop: 12,
-  },
+  catTopRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 2 },
+  catLabel: { color: THEME.textSecondary, fontSize: 12, fontWeight: '700', marginTop: 10 },
   catAmount: {
     ...TABULAR_NUMS,
     color: THEME.textPrimary,
-    fontSize: 21,
+    fontSize: 20,
     fontWeight: '900',
     marginTop: 2,
     letterSpacing: -0.4,
@@ -988,69 +1238,88 @@ const styles = StyleSheet.create({
     marginTop: 8,
     marginBottom: 8,
   },
-  catCount: { color: THEME.textMuted, fontSize: 11, fontWeight: '600' },
-  catPct: { ...TABULAR_NUMS, fontSize: 11, fontWeight: '900' },
+  catCount: { color: THEME.textMuted, fontSize: 11, fontWeight: '700' },
+  catPct: { ...TABULAR_NUMS, fontFamily: MONO_FONT, fontSize: 11, fontWeight: '900' },
+
+  /* Quick Utilities (Aimg-inspired Open > cards) */
+  toolsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
+  toolCell: { width: '23.8%', minWidth: 220, flexGrow: 1 },
+  toolCard: {
+    justifyContent: 'space-between',
+    padding: 16,
+    minHeight: 124,
+    gap: 16,
+  },
+  toolBottom: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  toolIcon: {
+    width: 32,
+    height: 32,
+    borderRadius: 8,
+    borderWidth: 1.5,
+    borderColor: THEME.ctaBorder,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  openPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: THEME.surfaceElevated,
+    borderRadius: 99,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderWidth: 1,
+    borderColor: THEME.border,
+  },
+  openPillText: { color: THEME.textPrimary, fontSize: 11, fontWeight: '700' },
+  toolTitle: { color: THEME.textPrimary, fontSize: 14, fontWeight: '800' },
+  toolSub: { color: THEME.textMuted, fontSize: 12, lineHeight: 17, marginTop: 4 },
 
   /* Recent Activity */
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    borderRadius: 18,
-    padding: 13,
+    padding: 12,
     marginBottom: 9,
     gap: 12,
   },
   rowMid: { flex: 1 },
-  rowMerchant: { color: THEME.textPrimary, fontSize: 14, fontWeight: '700' },
-  rowMeta: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-    marginTop: 4,
-  },
+  rowMerchant: { color: THEME.textPrimary, fontSize: 14, fontWeight: '800' },
+  rowMeta: { flexDirection: 'row', alignItems: 'center', gap: 7, marginTop: 4 },
   rowBadge: {
-    backgroundColor: THEME.surfaceHighlight,
-    borderRadius: 6,
+    backgroundColor: THEME.field,
+    borderRadius: 5,
     paddingHorizontal: 6,
     paddingVertical: 2,
+    borderWidth: 1,
+    borderColor: THEME.border,
   },
-  rowBadgeText: {
-    color: THEME.textSecondary,
-    fontSize: 10,
-    fontWeight: '700',
-  },
-  rowCat: { fontSize: 11, fontWeight: '700' },
+  rowBadgeText: { color: THEME.textSecondary, fontSize: 10, fontWeight: '700' },
+  rowCat: { fontSize: 11, fontWeight: '800' },
   rowDate: { color: THEME.textMuted, fontSize: 11 },
-  rowRight: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  rowAmount: {
-    ...TABULAR_NUMS,
-    color: THEME.textPrimary,
-    fontSize: 15,
-    fontWeight: '900',
-  },
+  rowRight: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  rowAmount: { ...TABULAR_NUMS, color: THEME.textPrimary, fontSize: 15, fontWeight: '900' },
 
   /* Trophies Modal */
   modalOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(6, 4, 14, 0.82)',
+    backgroundColor: 'rgba(10, 10, 12, 0.82)',
     justifyContent: 'center',
     paddingHorizontal: 16,
   },
   modalSheet: {
     backgroundColor: THEME.surface,
-    borderRadius: 24,
+    borderRadius: 14,
     padding: 20,
     maxWidth: 560,
     width: '100%',
     alignSelf: 'center',
-    borderWidth: 1,
-    borderColor: THEME.borderStrong,
-    borderTopColor: THEME.borderSpecular,
-    ...(GLASS_BLUR ?? {}),
+    borderWidth: 2,
+    borderColor: THEME.borderCrisp,
   },
   modalHeader: {
     flexDirection: 'row',
@@ -1059,96 +1328,65 @@ const styles = StyleSheet.create({
     marginBottom: 14,
   },
   modalTitle: { color: THEME.textPrimary, fontSize: 19, fontWeight: '900' },
-  modalSub: { color: THEME.primaryGlow, fontSize: 12, fontWeight: '700', marginTop: 2 },
+  modalSub: { color: THEME.yellow, fontSize: 12, fontWeight: '800', marginTop: 2 },
   modalClose: {
     width: 34,
     height: 34,
-    borderRadius: 17,
+    borderRadius: 8,
     backgroundColor: THEME.surfaceElevated,
+    borderWidth: 1,
+    borderColor: THEME.border,
     alignItems: 'center',
     justifyContent: 'center',
   },
   modalSection: {
+    fontFamily: MONO_FONT,
     color: THEME.textMuted,
     fontSize: 10,
-    fontWeight: '800',
+    fontWeight: '900',
     letterSpacing: 1.2,
     marginTop: 6,
     marginBottom: 8,
   },
   goalRow: {
-    backgroundColor: THEME.surfaceElevated,
-    borderRadius: 16,
+    backgroundColor: THEME.field,
+    borderRadius: 10,
     padding: 13,
     marginBottom: 8,
     borderWidth: 1,
     borderColor: THEME.border,
   },
-  goalRowTop: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
+  goalRowTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   goalTitleWrap: { flexDirection: 'row', alignItems: 'center', gap: 7 },
   goalTitle: { color: THEME.textPrimary, fontSize: 14, fontWeight: '800' },
-  goalXp: { ...TABULAR_NUMS, color: THEME.gold, fontSize: 12, fontWeight: '800' },
+  goalXp: { ...TABULAR_NUMS, fontFamily: MONO_FONT, color: THEME.yellow, fontSize: 12, fontWeight: '900' },
   goalDesc: { color: THEME.textMuted, fontSize: 12, marginTop: 4 },
-  goalProgressRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    marginTop: 9,
-  },
-  goalCount: {
-    ...TABULAR_NUMS,
-    color: THEME.textSecondary,
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  secretHeaderRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginTop: 10,
-  },
-  secretCount: {
-    ...TABULAR_NUMS,
-    color: THEME.gold,
-    fontSize: 11,
-    fontWeight: '800',
-  },
+  goalProgressRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 9 },
+  goalCount: { ...TABULAR_NUMS, color: THEME.textSecondary, fontSize: 11, fontWeight: '800' },
+  secretHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 10 },
+  secretCount: { ...TABULAR_NUMS, fontFamily: MONO_FONT, color: THEME.yellow, fontSize: 11, fontWeight: '900' },
   secretCard: {
-    backgroundColor: THEME.goldTint,
-    borderRadius: 16,
+    backgroundColor: THEME.yellow,
+    borderRadius: 10,
     padding: 13,
     marginBottom: 8,
-    borderWidth: 1,
-    borderColor: 'rgba(255, 209, 102, 0.34)',
+    borderWidth: 1.5,
+    borderColor: THEME.ctaBorder,
   },
   secretTop: { flexDirection: 'row', alignItems: 'center', gap: 7 },
-  secretTitle: { flex: 1, color: THEME.gold, fontSize: 14, fontWeight: '900' },
-  secretXp: { ...TABULAR_NUMS, color: THEME.gold, fontSize: 12, fontWeight: '800' },
-  secretSub: { color: THEME.textPrimary, fontSize: 12, fontWeight: '700', marginTop: 4 },
-  secretQuote: {
-    color: THEME.textSecondary,
-    fontSize: 11,
-    fontStyle: 'italic',
-    marginTop: 4,
-  },
+  secretTitle: { flex: 1, color: THEME.yellowInk, fontSize: 14, fontWeight: '900' },
+  secretXp: { ...TABULAR_NUMS, fontFamily: MONO_FONT, color: THEME.yellowInk, fontSize: 12, fontWeight: '900' },
+  secretSub: { color: THEME.yellowInk, opacity: 0.9, fontSize: 12, fontWeight: '700', marginTop: 4 },
+  secretQuote: { color: THEME.yellowInk, opacity: 0.78, fontSize: 11, fontStyle: 'italic', marginTop: 4 },
   secretMysteryBox: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    backgroundColor: THEME.surfaceElevated,
-    borderRadius: 14,
+    backgroundColor: THEME.field,
+    borderRadius: 10,
     padding: 14,
     borderWidth: 1,
     borderColor: THEME.border,
   },
-  secretMysteryText: {
-    flex: 1,
-    color: THEME.textMuted,
-    fontSize: 12,
-    lineHeight: 18,
-  },
-});
+  secretMysteryText: { flex: 1, color: THEME.textMuted, fontSize: 12, lineHeight: 18 },
+  });

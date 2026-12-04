@@ -159,3 +159,25 @@ export async function deleteExpense(id: number): Promise<boolean> {
   const result = await db.runAsync(`DELETE FROM expenses WHERE id = ?`, [id]);
   return result.changes > 0;
 }
+
+export interface DailySpendRow {
+  day: string;
+  total: number;
+  count: number;
+}
+
+/** Daily spend totals for the last N days (UTC date buckets, ascending). */
+export async function getDailySpendHeatmap(days = 84): Promise<DailySpendRow[]> {
+  const db = await getDb();
+  const offsetExpr = `-${Math.max(1, Math.floor(days))} days`;
+  return db.getAllAsync<DailySpendRow>(
+    `SELECT substr(timestamp, 1, 10) AS day,
+            COALESCE(SUM(amount), 0) AS total,
+            COUNT(*) AS count
+     FROM expenses
+     WHERE timestamp >= datetime('now', ?)
+     GROUP BY substr(timestamp, 1, 10)
+     ORDER BY day ASC`,
+    [offsetExpr],
+  );
+}

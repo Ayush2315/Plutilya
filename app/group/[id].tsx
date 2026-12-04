@@ -30,7 +30,8 @@ import { getGroupDuesSummary, type GroupDuesRow } from '../../src/db/splitsRepo'
 import { confirmAction } from '../../src/utils/dialogs';
 import { shareText } from '../../src/utils/shareText';
 import type { Friend } from '../../src/types/models';
-import { THEME, TABULAR_NUMS, formatINR } from '../../src/theme/theme';
+import { useTheme, useThemedStyles } from '../../src/context/ThemeContext';
+import { TABULAR_NUMS, formatINR, type AppTheme } from '../../src/theme/theme';
 import { AvatarBadge } from '../../src/components/ui/AvatarBadge';
 import { EmptyState } from '../../src/components/ui/EmptyState';
 import { ViceScreen } from '../../src/components/ui/ViceArt';
@@ -38,6 +39,8 @@ import { ViceScreen } from '../../src/components/ui/ViceArt';
 export default function GroupDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
+  const { theme: THEME } = useTheme();
+  const styles = useThemedStyles(createStyles);
   const groupId = Number(id);
 
   const [group, setGroup] = useState<GroupWithMembers | null>(null);
@@ -297,7 +300,8 @@ export default function GroupDetailScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (THEME: AppTheme) =>
+  StyleSheet.create({
   container: { flex: 1, backgroundColor: 'transparent' },
   content: {
     padding: 18,
@@ -484,4 +488,4 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   cancelBtnText: { color: THEME.textSecondary, fontSize: 14, fontWeight: '700' },
-});
+  });

@@ -30,11 +30,11 @@ import { useViceFeedback } from '../../src/context/ViceFeedbackContext';
 import { shareText } from '../../src/utils/shareText';
 import { formatFullDateTime } from '../../src/utils/dateUtils';
 import type { Expense, ExpenseItem, Friend } from '../../src/types/models';
+import { useTheme, useThemedStyles } from '../../src/context/ThemeContext';
 import {
-  THEME,
   TABULAR_NUMS,
   formatINR,
-  getCategoryTheme,
+  type AppTheme,
 } from '../../src/theme/theme';
 import { CategoryIcon } from '../../src/components/ui/CategoryIcon';
 import { AvatarBadge } from '../../src/components/ui/AvatarBadge';
@@ -51,6 +51,8 @@ const SOURCE_LABELS: Record<string, string> = {
 export default function ExpenseDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
+  const { theme: THEME, getCatTheme } = useTheme();
+  const styles = useThemedStyles(createStyles);
   const { celebrateSecrets } = useViceFeedback();
   const expenseId = Number(id);
 
@@ -127,7 +129,7 @@ export default function ExpenseDetailScreen() {
   }
 
   const cat = CATEGORY_MAP[expense.category];
-  const catTheme = getCategoryTheme(expense.category);
+  const catTheme = getCatTheme(expense.category);
   const itemsTotal = items.reduce((s, i) => s + i.unit_price * i.quantity, 0);
   const diff = expense.amount - itemsTotal;
   const payerName = expense.paid_by_friend_id
@@ -307,14 +309,14 @@ export default function ExpenseDetailScreen() {
               );
             })}
 
-          <SpringButton onPress={handleShare} style={{ marginTop: 10 }}>
-            <View style={styles.shareBtn}>
-              <Share2 size={16} color="#FFFFFF" />
-              <Text style={styles.shareBtnText}>Share Bill (WhatsApp / SMS)</Text>
-            </View>
-          </SpringButton>
-        </>
-      )}
+            <SpringButton onPress={handleShare} style={{ marginTop: 10 }}>
+              <View style={styles.shareBtn}>
+                <Share2 size={16} color="#FFFFFF" />
+                <Text style={styles.shareBtnText}>Share Bill (WhatsApp / SMS)</Text>
+              </View>
+            </SpringButton>
+          </>
+        )}
 
       {/* ── Split Nav Button ────────────────────── */}
       <SpringButton
@@ -324,7 +326,7 @@ export default function ExpenseDetailScreen() {
         style={{ marginTop: 14 }}
       >
         <View style={styles.splitNavBtn}>
-          <Users size={16} color="#FFE4F1" />
+          <Users size={16} color={THEME.yellowInk} />
           <Text style={styles.splitNavBtnText}>
             {splits.length > 0 ? 'Re-Split with Friends' : 'Split with Friends'}
           </Text>
@@ -344,6 +346,7 @@ function InfoRow({
   value: string;
   accent?: string;
 }) {
+  const styles = useThemedStyles(createStyles);
   return (
     <View style={styles.infoRow}>
       <Text style={styles.infoLabel}>{label}</Text>
@@ -356,7 +359,8 @@ function InfoRow({
   );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (THEME: AppTheme) =>
+  StyleSheet.create({
   container: { flex: 1, backgroundColor: 'transparent' },
   content: {
     padding: 18,
@@ -556,10 +560,10 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 8,
     paddingVertical: 14,
-    borderRadius: 14,
-    backgroundColor: 'rgba(255,95,162,0.22)',
-    borderWidth: 1,
-    borderColor: THEME.primary,
+    borderRadius: 10,
+    backgroundColor: THEME.yellow,
+    borderWidth: 2,
+    borderColor: THEME.ctaBorder,
   },
-  splitNavBtnText: { color: '#FFE4F1', fontSize: 14, fontWeight: '800' },
-});
+  splitNavBtnText: { color: THEME.yellowInk, fontSize: 14, fontWeight: '900' },
+  });
