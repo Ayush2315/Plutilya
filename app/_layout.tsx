@@ -7,7 +7,9 @@ import * as SQLite from 'expo-sqlite';
 import { initDatabase } from '../src/db/schema';
 import { initAutoCapture } from '../src/services/autoCapture';
 import { ThemeProvider, useTheme, useThemedStyles } from '../src/context/ThemeContext';
+import { AuthProvider, useAuth } from '../src/context/AuthContext';
 import { ViceFeedbackProvider } from '../src/context/ViceFeedbackContext';
+import { AuthGateView } from '../src/components/auth/AuthGateView';
 import { ViceBackdrop } from '../src/components/ui/ViceArt';
 import type { AppTheme } from '../src/theme/theme';
 
@@ -39,6 +41,7 @@ function DesktopFrame({ children }: { children: ReactNode }) {
 
 function RootShell() {
   const { theme, isDark } = useTheme();
+  const { ready: authReady, needsAuthGate } = useAuth();
   const styles = useThemedStyles(createStyles);
   const [db, setDb] = useState<SQLite.SQLiteDatabase | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -77,13 +80,22 @@ function RootShell() {
     );
   }
 
-  if (!db) {
+  if (!db || !authReady) {
     return (
       <DesktopFrame>
         <View style={styles.center}>
           <ActivityIndicator size="large" color={theme.primaryGlow} />
           <StatusBar style={isDark ? 'light' : 'dark'} />
         </View>
+      </DesktopFrame>
+    );
+  }
+
+  if (needsAuthGate) {
+    return (
+      <DesktopFrame>
+        <AuthGateView />
+        <StatusBar style={isDark ? 'light' : 'dark'} />
       </DesktopFrame>
     );
   }
@@ -100,6 +112,7 @@ function RootShell() {
           }}
         >
           <Stack.Screen name="index" options={{ headerShown: false }} />
+          <Stack.Screen name="auth" options={{ headerShown: false }} />
           <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
           <Stack.Screen
             name="category/[name]"
@@ -132,7 +145,9 @@ function RootShell() {
 export default function RootLayout() {
   return (
     <ThemeProvider>
-      <RootShell />
+      <AuthProvider>
+        <RootShell />
+      </AuthProvider>
     </ThemeProvider>
   );
 }

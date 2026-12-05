@@ -1,0 +1,337 @@
+import * as SQLite from 'expo-sqlite';
+import { getSetting, setSetting } from './settingsRepo';
+import {
+  deriveUsernameSuggestion,
+  hashPassword,
+  normalizeUsername,
+  validateEmail,
+  validatePassword,
+  validateUsername,
+  verifyPassword,
+} from '../utils/authValidation';
+
+const DB_NAME = 'plutilya.db';
+export const AUTH_USER_ID_KEY = 'auth_user_id';
+export const AUTH_GUEST_KEY = 'auth_guest_mode';
+export const GOOGLE_CLIENT_ID_KEY = 'google_oauth_client_id';
+
+export type AuthProviderKind = 'email' | 'google';
+
+export interface UserAccount {
+  id: number;
+  username: string;
+  display_name: string;
+  email: string;
+  auth_provider: AuthProviderKind;
+  google_sub: string | null;
+  avatar_url: string | null;
+  created_at: string;
+}
+
+interface UserRow extends UserAccount {
+  password_hash: string | null;
+}
+
+let _usersTableEnsured = false;
+
+async function getDb(): Promise<SQLite.SQLiteDatabase> {
+  const db = await SQLite.openDatabaseAsync(DB_NAME);
+  if (!_usersTableEnsured) {
+    await db.execAsync(`
+      CREATE TABLE IF NOT EXISTS users (
+        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+        username      TEXT    NOT NULL UNIQUE,
+        display_name  TEXT    NOT NULL DEFAULT '',
+        email         TEXT    NOT NULL UNIQUE,
+        password_hash TEXT,
+        auth_provider TEXT    NOT NULL CHECK (auth_provider IN ('email', 'google')),
+        google_sub    TEXT,
+        avatar_url    TEXT,
+        created_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);
+      CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
+    `);
+    _usersTableEnsured = true;
+  }
+  return db;
+}
+
+function toPublicUser(row: UserRow): UserAccount {
+  const { password_hash: _ignored, ...pub } = row;
+  return pub;
+}
+
+export async function isUsernameAvailable(
+  username: string,
+  excludeUserId?: number,
+): Promise<boolean> {
+  const check = validateUsername(username);
+  if (!check.valid) return false;
+  const db = await getDb();
+  const rows = excludeUserId
+    ? await db.getAllAsync<{ id: number }>(
+        `SELECT id FROM users WHERE username = ? AND id != ?`,
+        [check.normalized, excludeUserId],
+      )
+    : await db.getAllAsync<{ id: number }>(
+        `SELECT id FROM users WHERE username = ?`,
+        [check.normalized],
+      );
+  return rows.length === 0;
+}
+
+export async function findUserById(id: number): Promise<UserAccount | null> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<UserRow>(
+    `SELECT * FROM users WHERE id = ?`,
+    [id],
+  );
+  return rows[0] ? toPublicUser(rows[0]) : null;
+}
+
+export async function findUserByEmail(email: string): Promise<UserAccount | null> {
+  const normalized = email.trim().toLowerCase();
+  if (!normalized) return null;
+  const db = await getDb();
+  const rows = await db.getAllAsync<UserRow>(
+    `SELECT * FROM users WHERE email = ?`,
+    [normalized],
+  );
+  return rows[0] ? toPublicUser(rows[0]) : null;
+}
+
+export async function listAllUsers(): Promise<UserAccount[]> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<UserRow>(
+    `SELECT * FROM users ORDER BY created_at DESC, id DESC`,
+  );
+  return rows.map(toPublicUser);
+}
+
+async function generateUniqueUsername(seed: string): Promise<string> {
+  const base = deriveUsernameSuggestion(seed);
+  if (await isUsernameAvailable(base)) return base;
+  for (let i = 2; i < 999; i++) {
+    const candidate = `${base.slice(0, 16)}_${i}`;
+    if (await isUsernameAvailable(candidate)) return candidate;
+  }
+  return `user_${Date.now().toString(36).slice(-8)}`;
+}
+
+export async function registerWithEmail(params: {
+  email: string;
+  password: string;
+  username: string;
+  displayName?: string;
+}): Promise<UserAccount> {
+  const emailCheck = validateEmail(params.email);
+  if (!emailCheck.valid) throw new Error(emailCheck.error);
+
+  const userCheck = validateUsername(params.username);
+  if (!userCheck.valid) throw new Error(userCheck.error);
+
+  const passCheck = validatePassword(params.password);
+  if (!passCheck.valid) throw new Error(passCheck.error);
+
+  const db = await getDb();
+  const existingEmail = await db.getAllAsync<{ id: number }>(
+    `SELECT id FROM users WHERE email = ?`,
+    [emailCheck.normalized],
+  );
+  if (existingEmail.length > 0) {
+    throw new Error('An account with this email already exists.');
+  }
+
+  const available = await isUsernameAvailable(userCheck.normalized);
+  if (!available) {
+    throw new Error(`@${userCheck.normalized} is already taken.`);
+  }
+
+  const passwordHash = hashPassword(params.password);
+  const displayName = (params.displayName ?? '').trim() || `@${userCheck.normalized}`;
+
+  const result = await db.runAsync(
+    `INSERT INTO users (username, display_name, email, password_hash, auth_provider)
+     VALUES (?, ?, ?, ?, 'email')`,
+    [userCheck.normalized, displayName, emailCheck.normalized, passwordHash],
+  );
+
+  const created = await findUserById(result.lastInsertRowId);
+  if (!created) throw new Error('Failed to create account.');
+  await setActiveUserSession(created.id);
+  return created;
+}
+
+export async function loginWithEmail(
+  identifier: string,
+  password: string,
+): Promise<UserAccount> {
+  const trimmed = identifier.trim();
+  if (!trimmed) throw new Error('Enter your email or @username.');
+  if (!password) throw new Error('Enter your password.');
+
+  const db = await getDb();
+  const isEmail = trimmed.includes('@') && !trimmed.startsWith('@');
+  const lookup = isEmail ? trimmed.toLowerCase() : normalizeUsername(trimmed);
+
+  const rows = isEmail
+    ? await db.getAllAsync<UserRow>(`SELECT * FROM users WHERE email = ?`, [lookup])
+    : await db.getAllAsync<UserRow>(`SELECT * FROM users WHERE username = ?`, [lookup]);
+
+  const user = rows[0];
+  if (!user) {
+    throw new Error('No account found for that email or @username.');
+  }
+  if (user.auth_provider === 'google' && !user.password_hash) {
+    throw new Error('This account uses Google Sign-In. Continue with Google instead.');
+  }
+  if (!user.password_hash || !verifyPassword(password, user.password_hash)) {
+    throw new Error('Incorrect password.');
+  }
+
+  const pub = toPublicUser(user);
+  await setActiveUserSession(pub.id);
+  return pub;
+}
+
+export async function upsertGoogleUser(params: {
+  email: string;
+  googleSub?: string | null;
+  displayName?: string | null;
+  avatarUrl?: string | null;
+  preferredUsername?: string;
+}): Promise<{ user: UserAccount; isNewUser: boolean }> {
+  const emailCheck = validateEmail(params.email);
+  if (!emailCheck.valid) throw new Error(emailCheck.error);
+
+  const db = await getDb();
+  const existing = await db.getAllAsync<UserRow>(
+    `SELECT * FROM users WHERE email = ?`,
+    [emailCheck.normalized],
+  );
+
+  if (existing[0]) {
+    const row = existing[0];
+    const nextName =
+      (params.displayName ?? '').trim() || row.display_name || `@${row.username}`;
+    await db.runAsync(
+      `UPDATE users
+       SET display_name = ?,
+           google_sub = COALESCE(?, google_sub),
+           avatar_url = COALESCE(?, avatar_url)
+       WHERE id = ?`,
+      [nextName, params.googleSub ?? null, params.avatarUrl ?? null, row.id],
+    );
+    const updated = await findUserById(row.id);
+    if (!updated) throw new Error('Failed to load Google account.');
+    await setActiveUserSession(updated.id);
+    return { user: updated, isNewUser: false };
+  }
+
+  let username: string;
+  if (params.preferredUsername) {
+    const uCheck = validateUsername(params.preferredUsername);
+    if (!uCheck.valid) throw new Error(uCheck.error);
+    if (!(await isUsernameAvailable(uCheck.normalized))) {
+      throw new Error(`@${uCheck.normalized} is already taken.`);
+    }
+    username = uCheck.normalized;
+  } else {
+    username = await generateUniqueUsername(
+      params.displayName || emailCheck.normalized,
+    );
+  }
+
+  const displayName = (params.displayName ?? '').trim() || `@${username}`;
+  const result = await db.runAsync(
+    `INSERT INTO users (username, display_name, email, auth_provider, google_sub, avatar_url)
+     VALUES (?, ?, ?, 'google', ?, ?)`,
+    [
+      username,
+      displayName,
+      emailCheck.normalized,
+      params.googleSub ?? null,
+      params.avatarUrl ?? null,
+    ],
+  );
+  const created = await findUserById(result.lastInsertRowId);
+  if (!created) throw new Error('Failed to save Google account.');
+  await setActiveUserSession(created.id);
+  return { user: created, isNewUser: true };
+}
+
+export async function updateUserProfile(
+  userId: number,
+  updates: { username?: string; displayName?: string },
+): Promise<UserAccount> {
+  const current = await findUserById(userId);
+  if (!current) throw new Error('Account not found.');
+
+  let nextUsername = current.username;
+  if (updates.username !== undefined) {
+    const check = validateUsername(updates.username);
+    if (!check.valid) throw new Error(check.error);
+    const available = await isUsernameAvailable(check.normalized, userId);
+    if (!available) throw new Error(`@${check.normalized} is already taken.`);
+    nextUsername = check.normalized;
+  }
+
+  const nextDisplay =
+    updates.displayName !== undefined
+      ? updates.displayName.trim() || `@${nextUsername}`
+      : current.display_name;
+
+  const db = await getDb();
+  await db.runAsync(
+    `UPDATE users SET username = ?, display_name = ? WHERE id = ?`,
+    [nextUsername, nextDisplay, userId],
+  );
+  const updated = await findUserById(userId);
+  if (!updated) throw new Error('Failed to update profile.');
+  return updated;
+}
+
+export async function setActiveUserSession(userId: number | null): Promise<void> {
+  if (userId === null) {
+    await setSetting(AUTH_USER_ID_KEY, '');
+  } else {
+    await setSetting(AUTH_USER_ID_KEY, String(userId));
+    await setSetting(AUTH_GUEST_KEY, '0');
+  }
+}
+
+export async function setGuestMode(enabled: boolean): Promise<void> {
+  await setSetting(AUTH_GUEST_KEY, enabled ? '1' : '0');
+  if (enabled) {
+    await setSetting(AUTH_USER_ID_KEY, '');
+  }
+}
+
+export async function getAuthSessionState(): Promise<{
+  user: UserAccount | null;
+  isGuest: boolean;
+  googleClientId: string | null;
+}> {
+  const [rawUserId, rawGuest, googleClientId] = await Promise.all([
+    getSetting(AUTH_USER_ID_KEY),
+    getSetting(AUTH_GUEST_KEY),
+    getSetting(GOOGLE_CLIENT_ID_KEY),
+  ]);
+
+  if (rawUserId) {
+    const parsedId = Number(rawUserId);
+    if (Number.isFinite(parsedId) && parsedId > 0) {
+      const user = await findUserById(parsedId);
+      if (user) {
+        return { user, isGuest: false, googleClientId };
+      }
+    }
+  }
+
+  return {
+    user: null,
+    isGuest: rawGuest === '1',
+    googleClientId,
+  };
+}

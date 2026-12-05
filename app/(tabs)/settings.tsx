@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import {
   View,
   Text,
@@ -10,18 +10,21 @@ import {
   ActivityIndicator,
   StyleSheet,
 } from 'react-native';
-import { useFocusEffect } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import {
+  AtSign,
   Bell,
   Clock,
   Download,
   ScanLine,
   FlaskConical,
+  LogOut,
   Search,
   Save,
   Smartphone,
   Sun,
   Moon,
+  User,
 } from 'lucide-react-native';
 import {
   parseTransactionMessage,
@@ -41,6 +44,7 @@ import { exportExpensesToCsv } from '../../src/services/csvExport';
 import { showNotice } from '../../src/utils/dialogs';
 import { useViceFeedback } from '../../src/context/ViceFeedbackContext';
 import * as NotificationListener from '../../modules/notification-listener';
+import { useAuth } from '../../src/context/AuthContext';
 import { useTheme, useThemedStyles } from '../../src/context/ThemeContext';
 import { TABULAR_NUMS, formatINR, type AppTheme } from '../../src/theme/theme';
 import { ViceScreen } from '../../src/components/ui/ViceArt';
@@ -55,6 +59,14 @@ const CADENCE_OPTIONS: { key: ReminderCadence; label: string }[] = [
 ];
 
 export default function SettingsScreen() {
+  const router = useRouter();
+  const {
+    user,
+    googleClientId,
+    updateProfile,
+    saveGoogleClientId,
+    signOut,
+  } = useAuth();
   const { theme: THEME, isDark, setThemeMode, getCatTheme } = useTheme();
   const styles = useThemedStyles(createStyles);
   const pillStyles = useThemedStyles(createPillStyles);
@@ -71,6 +83,20 @@ export default function SettingsScreen() {
 
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [hasSavedKey, setHasSavedKey] = useState(false);
+
+  const [usernameDraft, setUsernameDraft] = useState(user?.username ?? '');
+  const [displayNameDraft, setDisplayNameDraft] = useState(user?.display_name ?? '');
+  const [googleIdDraft, setGoogleIdDraft] = useState(googleClientId ?? '');
+  const [savingProfile, setSavingProfile] = useState(false);
+
+  useEffect(() => {
+    setUsernameDraft(user?.username ?? '');
+    setDisplayNameDraft(user?.display_name ?? '');
+  }, [user]);
+
+  useEffect(() => {
+    setGoogleIdDraft(googleClientId ?? '');
+  }, [googleClientId]);
 
   const [inputText, setInputText] = useState('');
   const [result, setResult] = useState<ParsedTransaction | null | undefined>(
@@ -211,6 +237,35 @@ export default function SettingsScreen() {
   const cat = result ? CATEGORY_MAP[result.category] : null;
   const catTheme = result ? getCatTheme(result.category) : null;
 
+  async function handleSaveProfile() {
+    if (!user) return;
+    setSavingProfile(true);
+    try {
+      const updated = await updateProfile({
+        username: usernameDraft,
+        displayName: displayNameDraft,
+      });
+      showNotice('Profile Updated', `Saved as @${updated.username}.`);
+    } catch (e: unknown) {
+      showNotice(
+        'Profile Error',
+        e instanceof Error ? e.message : 'Could not update profile.',
+      );
+    } finally {
+      setSavingProfile(false);
+    }
+  }
+
+  async function handleSaveGoogleClientId() {
+    await saveGoogleClientId(googleIdDraft);
+    showNotice(
+      googleIdDraft.trim() ? 'Google Client ID Saved' : 'Google Client ID Cleared',
+      googleIdDraft.trim()
+        ? 'Live Google OAuth is now enabled on the Sign-In screen.'
+        : 'Cleared Google Web Client ID.',
+    );
+  }
+
   return (
     <ViceScreen>
       <ScrollView
@@ -218,6 +273,122 @@ export default function SettingsScreen() {
         contentContainerStyle={styles.content}
         keyboardShouldPersistTaps="handled"
       >
+        {/* ── Account & Username ───────────────────── */}
+        <View style={styles.card}>
+          <View style={styles.cardHeader}>
+            <View style={styles.titleGroup}>
+              <User size={17} color={THEME.primaryGlow} />
+              <Text style={styles.cardTitle}>Account & Username</Text>
+            </View>
+            <StatusPill
+              label={
+                user
+                  ? user.auth_provider === 'google'
+                    ? 'GOOGLE'
+                    : 'EMAIL'
+                  : 'GUEST'
+              }
+              tone={user ? 'success' : 'muted'}
+            />
+          </View>
+
+          {user ? (
+            <>
+              <Text style={styles.accountSubText}>
+                Signed in as{' '}
+                <Text style={{ color: THEME.textPrimary, fontWeight: '700' }}>
+                  @{user.username}
+                </Text>{' '}
+                ({user.email})
+              </Text>
+
+              <View style={styles.profileFieldGroup}>
+                <Text style={styles.fieldMiniLabel}>USERNAME</Text>
+                <View style={styles.handleInputWrap}>
+                  <AtSign size={14} color={THEME.textMuted} />
+                  <TextInput
+                    style={styles.handleInput}
+                    value={usernameDraft}
+                    onChangeText={setUsernameDraft}
+                    placeholder="username"
+                    placeholderTextColor={THEME.textMuted}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                  />
+                </View>
+
+                <Text style={styles.fieldMiniLabel}>DISPLAY NAME</Text>
+                <TextInput
+                  style={styles.keyInput}
+                  value={displayNameDraft}
+                  onChangeText={setDisplayNameDraft}
+                  placeholder="Display Name"
+                  placeholderTextColor={THEME.textMuted}
+                />
+              </View>
+
+              <View style={styles.accountActionsRow}>
+                <TouchableOpacity
+                  style={[styles.saveKeyBtn, { flex: 1, alignItems: 'center' }]}
+                  onPress={handleSaveProfile}
+                  disabled={savingProfile}
+                >
+                  <Text style={styles.saveKeyBtnText}>
+                    {savingProfile ? 'Saving...' : 'Save Profile'}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.switchAccBtn}
+                  onPress={() => router.push('/auth')}
+                >
+                  <Text style={styles.switchAccText}>Switch Account</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.signOutBtn}
+                  onPress={() => void signOut()}
+                >
+                  <LogOut size={14} color={THEME.danger} />
+                  <Text style={styles.signOutText}>Sign Out</Text>
+                </TouchableOpacity>
+              </View>
+            </>
+          ) : (
+            <>
+              <Text style={styles.accountSubText}>
+                You are browsing in Guest mode. Sign in with Google or Email to claim a @username and switch accounts.
+              </Text>
+              <TouchableOpacity
+                style={styles.exportBtn}
+                onPress={() => router.push('/auth')}
+              >
+                <User size={15} color={THEME.mintInk} />
+                <Text style={styles.exportBtnText}>Sign In / Create Account</Text>
+              </TouchableOpacity>
+            </>
+          )}
+
+          <Text style={[styles.fieldMiniLabel, { marginTop: 14 }]}>
+            GOOGLE WEB CLIENT ID (OPTIONAL FOR LIVE OAUTH)
+          </Text>
+          <View style={styles.keyRow}>
+            <TextInput
+              style={styles.keyInput}
+              value={googleIdDraft}
+              onChangeText={setGoogleIdDraft}
+              placeholder="123456-abc.apps.googleusercontent.com"
+              placeholderTextColor={THEME.textMuted}
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+            <TouchableOpacity
+              style={styles.saveKeyBtn}
+              onPress={handleSaveGoogleClientId}
+            >
+              <Text style={styles.saveKeyBtnText}>Save</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+
         {/* ── Appearance / Theme Mode ──────────────── */}
         <View style={styles.card}>
           <View style={styles.cardHeader}>
@@ -772,6 +943,68 @@ const createStyles = (THEME: AppTheme) =>
   exportBtnText: { color: THEME.mintInk, fontSize: 14, fontWeight: '800' },
 
   keyRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
+  accountSubText: {
+    color: THEME.textSecondary,
+    fontSize: 13,
+    lineHeight: 19,
+    marginBottom: 12,
+  },
+  profileFieldGroup: { gap: 8, marginBottom: 12 },
+  fieldMiniLabel: {
+    color: THEME.textMuted,
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.8,
+  },
+  handleInputWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: THEME.surfaceElevated,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    borderWidth: 1,
+    borderColor: THEME.border,
+  },
+  handleInput: {
+    flex: 1,
+    color: THEME.textPrimary,
+    paddingVertical: 10,
+    fontSize: 13,
+  },
+  accountActionsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    alignItems: 'center',
+  },
+  switchAccBtn: {
+    backgroundColor: THEME.surfaceElevated,
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    borderWidth: 1,
+    borderColor: THEME.border,
+  },
+  switchAccText: {
+    color: THEME.textPrimary,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  signOutBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: THEME.dangerBg,
+    borderRadius: 12,
+    paddingHorizontal: 13,
+    paddingVertical: 11,
+  },
+  signOutText: {
+    color: THEME.danger,
+    fontSize: 13,
+    fontWeight: '700',
+  },
   keyInput: {
     flex: 1,
     backgroundColor: THEME.surfaceElevated,

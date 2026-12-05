@@ -54,6 +54,7 @@ import {
   getLocalWeekStartUtc,
 } from '../../src/utils/dateUtils';
 import type { Expense } from '../../src/types/models';
+import { useAuth } from '../../src/context/AuthContext';
 import { useTheme, useThemedStyles } from '../../src/context/ThemeContext';
 import {
   hardShadow,
@@ -96,6 +97,7 @@ export default function DashboardScreen() {
   const { width } = useWindowDimensions();
   const isWide = width >= 900;
   const isUltraWide = width >= 1120;
+  const { user } = useAuth();
   const { theme: THEME, getCatTheme } = useTheme();
   const styles = useThemedStyles(createStyles);
   const { unlockVersion, celebrateSecrets, triggerViceTap } = useViceFeedback();
@@ -218,12 +220,17 @@ export default function DashboardScreen() {
                     <ViceCardArt />
 
                     <View style={styles.statusRow}>
-                      <View style={styles.statusLeft}>
+                      <TouchableOpacity
+                        style={styles.statusLeft}
+                        onPress={() => router.push(user ? '/(tabs)/settings' : '/auth')}
+                      >
                         <PulseBeacon color={THEME.mint} size={5} />
                         <Text style={styles.statusMono}>
-                          LOCAL SQLITE · ZERO CLOUD
+                          {user
+                            ? `@${user.username.toUpperCase()} · ${user.auth_provider.toUpperCase()}`
+                            : 'GUEST LEDGER · TAP TO SIGN IN'}
                         </Text>
-                      </View>
+                      </TouchableOpacity>
                       <SpringButton onPress={() => void triggerViceTap()}>
                         <View style={[styles.viceTag, hardShadow('sm', THEME.ctaBorder)]}>
                           <Sparkles size={11} color={THEME.yellowInk} />

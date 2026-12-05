@@ -101,6 +101,21 @@ export async function initDatabase(): Promise<SQLite.SQLiteDatabase> {
     CREATE TABLE IF NOT EXISTS daily_checkins (
       day TEXT PRIMARY KEY
     );
+
+    CREATE TABLE IF NOT EXISTS users (
+      id            INTEGER PRIMARY KEY AUTOINCREMENT,
+      username      TEXT    NOT NULL UNIQUE,
+      display_name  TEXT    NOT NULL DEFAULT '',
+      email         TEXT    NOT NULL UNIQUE,
+      password_hash TEXT,
+      auth_provider TEXT    NOT NULL CHECK (auth_provider IN ('email', 'google')),
+      google_sub    TEXT,
+      avatar_url    TEXT,
+      created_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);
+    CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
   `);
 
   // Safe migrations for databases created in earlier milestones

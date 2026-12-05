@@ -16,8 +16,10 @@ import {
   Search,
   Settings,
   Sun,
+  User,
   Users,
 } from 'lucide-react-native';
+import { useAuth } from '../../src/context/AuthContext';
 import { useTheme, useThemedStyles } from '../../src/context/ThemeContext';
 import { CommandPalette } from '../../src/components/ui/CommandPalette';
 import { PulseBeacon, SpringButton } from '../../src/components/ui/Motion';
@@ -39,6 +41,7 @@ export default function TabsLayout() {
   const { width } = useWindowDimensions();
   const isDesktop = Platform.OS === 'web' && width >= 960;
   const { theme, isDark, toggleTheme } = useTheme();
+  const { user } = useAuth();
   const styles = useThemedStyles(createStyles);
 
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -140,10 +143,16 @@ export default function TabsLayout() {
             >
               <Search size={16} color={theme.textPrimary} />
             </TouchableOpacity>
-            <View style={styles.localPillSm}>
-              <View style={styles.localDotInk} />
-              <Text style={styles.localPillTextSm}>LOCAL</Text>
-            </View>
+            <TouchableOpacity
+              style={styles.localPillSm}
+              onPress={() => router.push('/auth')}
+              accessibilityLabel="Account and Sign In"
+            >
+              <User size={11} color={theme.mintInk} />
+              <Text style={styles.localPillTextSm} numberOfLines={1}>
+                {user ? `@${user.username}` : 'Sign In'}
+              </Text>
+            </TouchableOpacity>
           </View>
         ),
         tabBarStyle: isDesktop
@@ -310,10 +319,14 @@ export default function TabsLayout() {
                   </View>
                 </SpringButton>
 
-                <View style={styles.localPill}>
-                  <PulseBeacon color={theme.mintInk} size={4} />
-                  <Text style={styles.localPillText}>LOCAL</Text>
-                </View>
+                <SpringButton onPress={() => router.push('/auth')}>
+                  <View style={styles.localPill}>
+                    <PulseBeacon color={theme.mintInk} size={4} />
+                    <Text style={styles.localPillText} numberOfLines={1}>
+                      {user ? `@${user.username}` : 'GUEST · SIGN IN'}
+                    </Text>
+                  </View>
+                </SpringButton>
 
                 <SpringButton onPress={() => router.navigate('/(tabs)/add-expense')}>
                   <View style={[styles.quickCta, hardShadow('sm', theme.textPrimary)]}>
