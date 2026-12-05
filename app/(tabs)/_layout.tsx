@@ -107,7 +107,7 @@ export default function TabsLayout() {
   const tabsTree = (
     <Tabs
       screenOptions={{
-        lazy: false,
+        lazy: true,
         sceneStyle: { backgroundColor: theme.canvas },
         headerShown: !isDesktop,
         headerStyle: {
@@ -145,8 +145,10 @@ export default function TabsLayout() {
             </TouchableOpacity>
             <TouchableOpacity
               style={styles.localPillSm}
-              onPress={() => router.push('/auth')}
-              accessibilityLabel="Account and Sign In"
+              onPress={() =>
+                router.push(user ? ('/profile/me' as `/profile/${string}`) : '/auth')
+              }
+              accessibilityLabel="Profile and Account"
             >
               <User size={11} color={theme.mintInk} />
               <Text style={styles.localPillTextSm} numberOfLines={1}>
@@ -319,12 +321,29 @@ export default function TabsLayout() {
                   </View>
                 </SpringButton>
 
-                <SpringButton onPress={() => router.push('/auth')}>
+                <SpringButton
+                  onPress={() =>
+                    router.push(
+                      user ? ('/profile/me' as `/profile/${string}`) : '/auth',
+                    )
+                  }
+                >
                   <View style={styles.localPill}>
                     <PulseBeacon color={theme.mintInk} size={4} />
                     <Text style={styles.localPillText} numberOfLines={1}>
                       {user ? `@${user.username}` : 'GUEST · SIGN IN'}
                     </Text>
+                  </View>
+                </SpringButton>
+
+                <SpringButton
+                  onPress={() =>
+                    router.push('/profile/me' as `/profile/${string}`)
+                  }
+                >
+                  <View style={styles.searchPill}>
+                    <User size={13} color={theme.textSecondary} />
+                    <Text style={styles.searchPillText}>Profile</Text>
                   </View>
                 </SpringButton>
 
@@ -344,10 +363,12 @@ export default function TabsLayout() {
         tabsTree
       )}
 
-      <CommandPalette
-        visible={paletteOpen}
-        onClose={() => setPaletteOpen(false)}
-      />
+      {paletteOpen ? (
+        <CommandPalette
+          visible={paletteOpen}
+          onClose={() => setPaletteOpen(false)}
+        />
+      ) : null}
     </View>
   );
 }

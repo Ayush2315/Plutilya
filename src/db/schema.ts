@@ -116,13 +116,37 @@ export async function initDatabase(): Promise<SQLite.SQLiteDatabase> {
 
     CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);
     CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
+    CREATE INDEX IF NOT EXISTS idx_expenses_timestamp ON expenses(timestamp);
+    CREATE INDEX IF NOT EXISTS idx_expenses_category ON expenses(category);
+    CREATE INDEX IF NOT EXISTS idx_expense_items_expense_id ON expense_items(expense_id);
+    CREATE INDEX IF NOT EXISTS idx_item_splits_item_id ON item_splits(expense_item_id);
+    CREATE INDEX IF NOT EXISTS idx_item_splits_friend_settled ON item_splits(friend_id, is_settled);
   `);
 
   // Safe migrations for databases created in earlier milestones
   await ensureColumn(db, 'expenses', 'paid_by_friend_id', 'INTEGER');
+  await ensureColumn(db, 'expenses', 'payment_state', "TEXT NOT NULL DEFAULT 'paid'");
+  await ensureColumn(db, 'expenses', 'created_by_user_id', 'INTEGER');
+  await ensureColumn(db, 'expenses', 'is_immutable', 'INTEGER NOT NULL DEFAULT 0');
+  await ensureColumn(db, 'friends', 'payment_qr_uri', 'TEXT');
+  await ensureColumn(db, 'friends', 'avatar_url', 'TEXT');
+  await ensureColumn(db, 'friends', 'bio', 'TEXT');
+  await ensureColumn(db, 'friends', 'is_public', 'INTEGER NOT NULL DEFAULT 1');
+  await ensureColumn(db, 'friends', 'reminder_count', 'INTEGER NOT NULL DEFAULT 0');
+  await ensureColumn(db, 'users', 'phone_number', 'TEXT');
+  await ensureColumn(db, 'users', 'payment_qr_uri', 'TEXT');
+  await ensureColumn(db, 'users', 'bio', 'TEXT');
+  await ensureColumn(db, 'users', 'is_public', 'INTEGER NOT NULL DEFAULT 1');
   await ensureColumn(db, 'item_splits', 'direction', "TEXT NOT NULL DEFAULT 'owed_to_me'");
   await ensureColumn(db, 'item_splits', 'created_at', 'TEXT');
   await ensureColumn(db, 'item_splits', 'settled_at', 'TEXT');
+  await ensureColumn(db, 'item_splits', 'settlement_status', "TEXT NOT NULL DEFAULT 'unpaid'");
+  await ensureColumn(db, 'item_splits', 'claimed_paid_at', 'TEXT');
+  await ensureColumn(db, 'item_splits', 'claimed_by_label', 'TEXT');
+  await db.execAsync(`
+    UPDATE item_splits SET settlement_status = 'paid' WHERE is_settled = 1 AND settlement_status = 'unpaid';
+    CREATE INDEX IF NOT EXISTS idx_item_splits_status ON item_splits(settlement_status);
+  `);
 
   return db;
 }

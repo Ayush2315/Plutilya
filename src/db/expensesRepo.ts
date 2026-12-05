@@ -1,5 +1,5 @@
 import * as SQLite from 'expo-sqlite';
-import type { Expense, ExpenseSource } from '../types/models';
+import type { Expense, ExpensePaymentState, ExpenseSource } from '../types/models';
 
 const DB_NAME = 'plutilya.db';
 
@@ -17,6 +17,9 @@ export interface AddExpenseInput {
   notes?: string | null;
   source?: ExpenseSource;
   paid_by_friend_id?: number | null;
+  payment_state?: ExpensePaymentState;
+  created_by_user_id?: number | null;
+  is_immutable?: boolean;
 }
 
 // ─── Summary row returned by getCategorySummary ──────────────────────
@@ -39,9 +42,10 @@ export interface AppBreakdownRow {
 export async function addExpense(input: AddExpenseInput): Promise<number> {
   const db = await getDb();
   const source: ExpenseSource = input.source ?? 'manual';
+  const paymentState: ExpensePaymentState = input.payment_state ?? 'paid';
   const result = await db.runAsync(
-    `INSERT INTO expenses (amount, merchant, category, app_name, source, timestamp, notes, paid_by_friend_id)
-     VALUES (?, ?, ?, ?, ?, datetime('now'), ?, ?)`,
+    `INSERT INTO expenses (amount, merchant, category, app_name, source, timestamp, notes, paid_by_friend_id, payment_state, created_by_user_id, is_immutable)
+     VALUES (?, ?, ?, ?, ?, datetime('now'), ?, ?, ?, ?, ?)`,
     [
       input.amount,
       input.merchant,
@@ -50,9 +54,24 @@ export async function addExpense(input: AddExpenseInput): Promise<number> {
       source,
       input.notes ?? null,
       input.paid_by_friend_id ?? null,
+      paymentState,
+      input.created_by_user_id ?? null,
+      input.is_immutable ? 1 : 0,
     ],
   );
   return result.lastInsertRowId;
+}
+
+/** Mark an unpaid expense as paid by the creator (null) or a specific friend. */
+export async function markExpenseAsPaid(
+  expenseId: number,
+  paidByFriendId: number | null = null,
+): Promise<void> {
+  const db = await getDb();
+  await db.runAsync(
+    `UPDATE expenses SET payment_state = 'paid', paid_by_friend_id = ? WHERE id = ?`,
+    [paidByFriendId, expenseId],
+  );
 }
 
 /**

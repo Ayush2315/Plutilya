@@ -1,5 +1,5 @@
 import * as SQLite from 'expo-sqlite';
-import type { Expense, ExpenseItem, ExpenseSource } from '../types/models';
+import type { Expense, ExpenseItem, ExpensePaymentState, ExpenseSource } from '../types/models';
 import type { AddExpenseInput } from './expensesRepo';
 import type { ItemSuggestion } from '../constants/itemCatalog';
 
@@ -23,10 +23,11 @@ export async function saveExpenseWithItems(
 ): Promise<number> {
   const db = await getDb();
   const source: ExpenseSource = expenseInput.source ?? 'manual';
+  const paymentState: ExpensePaymentState = expenseInput.payment_state ?? 'paid';
 
   const expResult = await db.runAsync(
-    `INSERT INTO expenses (amount, merchant, category, app_name, source, timestamp, notes, paid_by_friend_id)
-     VALUES (?, ?, ?, ?, ?, datetime('now'), ?, ?)`,
+    `INSERT INTO expenses (amount, merchant, category, app_name, source, timestamp, notes, paid_by_friend_id, payment_state, created_by_user_id, is_immutable)
+     VALUES (?, ?, ?, ?, ?, datetime('now'), ?, ?, ?, ?, ?)`,
     [
       expenseInput.amount,
       expenseInput.merchant,
@@ -35,6 +36,9 @@ export async function saveExpenseWithItems(
       source,
       expenseInput.notes ?? null,
       expenseInput.paid_by_friend_id ?? null,
+      paymentState,
+      expenseInput.created_by_user_id ?? null,
+      expenseInput.is_immutable ? 1 : 0,
     ],
   );
   const expenseId = expResult.lastInsertRowId;

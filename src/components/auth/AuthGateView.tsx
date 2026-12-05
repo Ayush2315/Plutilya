@@ -21,6 +21,8 @@ import {
   KeyRound,
   Mail,
   Moon,
+  Phone,
+  QrCode,
   Sparkles,
   Sun,
   User,
@@ -88,6 +90,8 @@ export function AuthGateView({ onDone, allowBack = false }: AuthGateViewProps) {
   const [showPass, setShowPass] = useState(false);
   const [username, setUsername] = useState('');
   const [displayName, setDisplayName] = useState('');
+  const [phoneNumber, setPhoneNumber] = useState('');
+  const [paymentQrUri, setPaymentQrUri] = useState<string | null>(null);
   const [usernameStatus, setUsernameStatus] = useState<
     'idle' | 'available' | 'taken' | 'invalid'
   >('idle');
@@ -154,6 +158,8 @@ export function AuthGateView({ onDone, allowBack = false }: AuthGateViewProps) {
           password,
           username,
           displayName,
+          phoneNumber,
+          paymentQrUri,
         });
       } else {
         await signInWithEmail(email, password);
@@ -574,6 +580,47 @@ export function AuthGateView({ onDone, allowBack = false }: AuthGateViewProps) {
                       placeholderTextColor={theme.textMuted}
                     />
                   </View>
+
+                  <Text style={styles.fieldLabel}>PHONE NUMBER (OPTIONAL)</Text>
+                  <View style={styles.inputWrap}>
+                    <Phone size={16} color={theme.textMuted} />
+                    <TextInput
+                      style={styles.input}
+                      value={phoneNumber}
+                      onChangeText={setPhoneNumber}
+                      placeholder="+91 98765 43210"
+                      placeholderTextColor={theme.textMuted}
+                      keyboardType="phone-pad"
+                    />
+                  </View>
+
+                  <TouchableOpacity
+                    style={styles.qrPickRow}
+                    onPress={async () => {
+                      const ImagePicker = await import('expo-image-picker');
+                      const res = await ImagePicker.launchImageLibraryAsync({
+                        mediaTypes: ['images'],
+                        allowsEditing: true,
+                        quality: 0.65,
+                        base64: true,
+                      });
+                      if (!res.canceled && res.assets?.[0]) {
+                        const a = res.assets[0];
+                        setPaymentQrUri(
+                          a.base64
+                            ? `data:${a.mimeType || 'image/jpeg'};base64,${a.base64}`
+                            : a.uri,
+                        );
+                      }
+                    }}
+                  >
+                    <QrCode size={15} color={theme.primaryGlow} />
+                    <Text style={styles.qrPickText}>
+                      {paymentQrUri
+                        ? 'Payment QR Attached ✓ (Tap to change)'
+                        : 'Upload Payment QR Code (Optional)'}
+                    </Text>
+                  </TouchableOpacity>
                 </>
               ) : null}
 
@@ -1016,5 +1063,22 @@ const createStyles = (THEME: AppTheme) =>
       fontSize: 13,
       fontWeight: '700',
       textDecorationLine: 'underline',
+    },
+    qrPickRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      marginTop: 10,
+      paddingHorizontal: 12,
+      paddingVertical: 11,
+      borderRadius: 12,
+      backgroundColor: THEME.field,
+      borderWidth: 1,
+      borderColor: THEME.border,
+    },
+    qrPickText: {
+      color: THEME.textPrimary,
+      fontSize: 12,
+      fontWeight: '700',
     },
   });

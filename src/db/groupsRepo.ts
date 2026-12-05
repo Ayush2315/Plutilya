@@ -45,6 +45,61 @@ export async function deleteFriend(id: number): Promise<boolean> {
   return result.changes > 0;
 }
 
+/** Update a friend's phone number, payment QR, avatar, bio, or public/private setting. */
+export async function updateFriendProfile(
+  friendId: number,
+  updates: {
+    phone_number?: string | null;
+    payment_qr_uri?: string | null;
+    avatar_url?: string | null;
+    bio?: string | null;
+    is_public?: boolean;
+  },
+): Promise<void> {
+  const db = await getDb();
+  const existing = await db.getAllAsync<Friend>(
+    `SELECT * FROM friends WHERE id = ?`,
+    [friendId],
+  );
+  const current = existing[0];
+  if (!current) return;
+  const nextPhone =
+    updates.phone_number !== undefined
+      ? updates.phone_number?.trim() || null
+      : current.phone_number;
+  const nextQr =
+    updates.payment_qr_uri !== undefined
+      ? updates.payment_qr_uri || null
+      : current.payment_qr_uri ?? null;
+  const nextAvatar =
+    updates.avatar_url !== undefined
+      ? updates.avatar_url || null
+      : current.avatar_url ?? null;
+  const nextBio =
+    updates.bio !== undefined ? updates.bio?.trim() || null : current.bio ?? null;
+  const nextPublic =
+    updates.is_public !== undefined
+      ? updates.is_public
+        ? 1
+        : 0
+      : current.is_public ?? 1;
+  await db.runAsync(
+    `UPDATE friends
+     SET phone_number = ?, payment_qr_uri = ?, avatar_url = ?, bio = ?, is_public = ?
+     WHERE id = ?`,
+    [nextPhone, nextQr, nextAvatar, nextBio, nextPublic, friendId],
+  );
+}
+
+/** Increment reminder nudge counter on a friend (impacts Trust Score). */
+export async function incrementFriendReminderCount(friendId: number): Promise<void> {
+  const db = await getDb();
+  await db.runAsync(
+    `UPDATE friends SET reminder_count = COALESCE(reminder_count, 0) + 1 WHERE id = ?`,
+    [friendId],
+  );
+}
+
 // ═══════════════════════════════════════════════════════════════════════
 //  GROUPS
 // ═══════════════════════════════════════════════════════════════════════

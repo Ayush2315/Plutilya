@@ -98,8 +98,22 @@ export function useTheme() {
   return useContext(ThemeContext);
 }
 
-/** Memoize theme-driven StyleSheet factories with zero boilerplate. */
+/** Global cache so each StyleSheet factory executes at most once per theme mode. */
+const styleCache = new WeakMap<
+  (theme: AppTheme) => unknown,
+  Partial<Record<ThemeMode, unknown>>
+>();
+
+/** Memoize theme-driven StyleSheet factories with cross-instance caching. */
 export function useThemedStyles<T>(factory: (theme: AppTheme) => T): T {
-  const { theme } = useTheme();
-  return useMemo(() => factory(theme), [factory, theme]);
+  const { mode, theme } = useTheme();
+  let bucket = styleCache.get(factory);
+  if (!bucket) {
+    bucket = {};
+    styleCache.set(factory, bucket);
+  }
+  if (!bucket[mode]) {
+    bucket[mode] = factory(theme);
+  }
+  return bucket[mode] as T;
 }

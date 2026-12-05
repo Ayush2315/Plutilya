@@ -22,6 +22,10 @@ export interface UserAccount {
   username: string;
   display_name: string;
   email: string;
+  phone_number: string | null;
+  payment_qr_uri: string | null;
+  bio: string | null;
+  is_public: number;
   auth_provider: AuthProviderKind;
   google_sub: string | null;
   avatar_url: string | null;
@@ -45,9 +49,13 @@ async function getDb(): Promise<SQLite.SQLiteDatabase> {
         email         TEXT    NOT NULL UNIQUE,
         password_hash TEXT,
         auth_provider TEXT    NOT NULL CHECK (auth_provider IN ('email', 'google')),
-        google_sub    TEXT,
-        avatar_url    TEXT,
-        created_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+        google_sub     TEXT,
+        avatar_url     TEXT,
+        phone_number   TEXT,
+        payment_qr_uri TEXT,
+        bio            TEXT,
+        is_public      INTEGER NOT NULL DEFAULT 1,
+        created_at     TEXT    NOT NULL DEFAULT (datetime('now'))
       );
       CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);
       CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
@@ -101,6 +109,17 @@ export async function findUserByEmail(email: string): Promise<UserAccount | null
   return rows[0] ? toPublicUser(rows[0]) : null;
 }
 
+export async function findUserByUsername(username: string): Promise<UserAccount | null> {
+  const normalized = normalizeUsername(username);
+  if (!normalized) return null;
+  const db = await getDb();
+  const rows = await db.getAllAsync<UserRow>(
+    `SELECT * FROM users WHERE username = ?`,
+    [normalized],
+  );
+  return rows[0] ? toPublicUser(rows[0]) : null;
+}
+
 export async function listAllUsers(): Promise<UserAccount[]> {
   const db = await getDb();
   const rows = await db.getAllAsync<UserRow>(
@@ -124,6 +143,8 @@ export async function registerWithEmail(params: {
   password: string;
   username: string;
   displayName?: string;
+  phoneNumber?: string | null;
+  paymentQrUri?: string | null;
 }): Promise<UserAccount> {
   const emailCheck = validateEmail(params.email);
   if (!emailCheck.valid) throw new Error(emailCheck.error);
@@ -152,9 +173,16 @@ export async function registerWithEmail(params: {
   const displayName = (params.displayName ?? '').trim() || `@${userCheck.normalized}`;
 
   const result = await db.runAsync(
-    `INSERT INTO users (username, display_name, email, password_hash, auth_provider)
-     VALUES (?, ?, ?, ?, 'email')`,
-    [userCheck.normalized, displayName, emailCheck.normalized, passwordHash],
+    `INSERT INTO users (username, display_name, email, password_hash, auth_provider, phone_number, payment_qr_uri)
+     VALUES (?, ?, ?, ?, 'email', ?, ?)`,
+    [
+      userCheck.normalized,
+      displayName,
+      emailCheck.normalized,
+      passwordHash,
+      params.phoneNumber?.trim() || null,
+      params.paymentQrUri || null,
+    ],
   );
 
   const created = await findUserById(result.lastInsertRowId);
@@ -263,7 +291,15 @@ export async function upsertGoogleUser(params: {
 
 export async function updateUserProfile(
   userId: number,
-  updates: { username?: string; displayName?: string },
+  updates: {
+    username?: string;
+    displayName?: string;
+    phoneNumber?: string | null;
+    paymentQrUri?: string | null;
+    avatarUrl?: string | null;
+    bio?: string | null;
+    isPublic?: boolean;
+  },
 ): Promise<UserAccount> {
   const current = await findUserById(userId);
   if (!current) throw new Error('Account not found.');
@@ -282,10 +318,34 @@ export async function updateUserProfile(
       ? updates.displayName.trim() || `@${nextUsername}`
       : current.display_name;
 
+  const nextPhone =
+    updates.phoneNumber !== undefined
+      ? updates.phoneNumber?.trim() || null
+      : current.phone_number;
+
+  const nextQr =
+    updates.paymentQrUri !== undefined
+      ? updates.paymentQrUri || null
+      : current.payment_qr_uri;
+
+  const nextAvatar =
+    updates.avatarUrl !== undefined
+      ? updates.avatarUrl || null
+      : current.avatar_url;
+
+  const nextBio =
+    updates.bio !== undefined ? updates.bio?.trim() || null : current.bio;
+
+  const nextPublic =
+    updates.isPublic !== undefined ? (updates.isPublic ? 1 : 0) : current.is_public ?? 1;
+
   const db = await getDb();
   await db.runAsync(
-    `UPDATE users SET username = ?, display_name = ? WHERE id = ?`,
-    [nextUsername, nextDisplay, userId],
+    `UPDATE users
+     SET username = ?, display_name = ?, phone_number = ?, payment_qr_uri = ?,
+         avatar_url = ?, bio = ?, is_public = ?
+     WHERE id = ?`,
+    [nextUsername, nextDisplay, nextPhone, nextQr, nextAvatar, nextBio, nextPublic, userId],
   );
   const updated = await findUserById(userId);
   if (!updated) throw new Error('Failed to update profile.');

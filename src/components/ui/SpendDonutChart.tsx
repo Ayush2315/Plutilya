@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
 import Svg, { Circle, G } from 'react-native-svg';
 import { useTheme, useThemedStyles } from '../../context/ThemeContext';
@@ -18,7 +18,7 @@ interface SpendDonutChartProps {
   strokeWidth?: number;
 }
 
-export function SpendDonutChart({
+export const SpendDonutChart = memo(function SpendDonutChart({
   items,
   total,
   size = 152,
@@ -152,7 +152,7 @@ export function SpendDonutChart({
       </View>
     </View>
   );
-}
+});
 
 const createStyles = (THEME: AppTheme) =>
   StyleSheet.create({

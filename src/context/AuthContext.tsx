@@ -34,6 +34,8 @@ interface AuthContextValue {
     password: string;
     username: string;
     displayName?: string;
+    phoneNumber?: string | null;
+    paymentQrUri?: string | null;
   }) => Promise<UserAccount>;
   signInWithEmail: (identifier: string, password: string) => Promise<UserAccount>;
   signInWithGoogleOAuth: () => Promise<
@@ -53,6 +55,11 @@ interface AuthContextValue {
   updateProfile: (updates: {
     username?: string;
     displayName?: string;
+    phoneNumber?: string | null;
+    paymentQrUri?: string | null;
+    avatarUrl?: string | null;
+    bio?: string | null;
+    isPublic?: boolean;
   }) => Promise<UserAccount>;
   saveGoogleClientId: (clientId: string) => Promise<void>;
   signOut: () => Promise<void>;
@@ -90,6 +97,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       password: string;
       username: string;
       displayName?: string;
+      phoneNumber?: string | null;
+      paymentQrUri?: string | null;
     }) => {
       const created = await registerWithEmail(params);
       await refreshAccounts();
@@ -161,7 +170,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const updateProfile = useCallback(
-    async (updates: { username?: string; displayName?: string }) => {
+    async (updates: {
+      username?: string;
+      displayName?: string;
+      phoneNumber?: string | null;
+      paymentQrUri?: string | null;
+      avatarUrl?: string | null;
+      bio?: string | null;
+      isPublic?: boolean;
+    }) => {
       if (!user) throw new Error('No active account.');
       const updated = await updateUserProfile(user.id, updates);
       await refreshAccounts();

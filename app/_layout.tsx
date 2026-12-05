@@ -135,6 +135,10 @@ function RootShell() {
             name="split/[id]"
             options={{ title: 'Split Expense', headerShown: true }}
           />
+          <Stack.Screen
+            name="profile/[id]"
+            options={{ title: 'Profile & Trust Report', headerShown: true }}
+          />
         </Stack>
         <StatusBar style={isDark ? 'light' : 'dark'} />
       </ViceFeedbackProvider>

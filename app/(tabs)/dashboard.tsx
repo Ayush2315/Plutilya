@@ -13,6 +13,7 @@ import {
 import { useRouter, useFocusEffect } from 'expo-router';
 import {
   ArrowRight,
+  Check,
   CheckCircle2,
   ChevronRight,
   Download,
@@ -38,7 +39,13 @@ import {
   type CategorySummaryRow,
   type DailySpendRow,
 } from '../../src/db/expensesRepo';
-import { getGlobalLedgerSummary, type GlobalLedgerSummary } from '../../src/db/splitsRepo';
+import {
+  getGlobalLedgerSummary,
+  getPendingConfirmations,
+  resolveFriendSplitClaim,
+  type GlobalLedgerSummary,
+  type PendingConfirmationRow,
+} from '../../src/db/splitsRepo';
 import {
   getGoalsSnapshot,
   recordAppCheckinAndEvaluate,
@@ -115,6 +122,7 @@ export default function DashboardScreen() {
   });
   const [goals, setGoals] = useState<GoalsSnapshot | null>(null);
   const [heatmap, setHeatmap] = useState<DailySpendRow[]>([]);
+  const [pendingClaims, setPendingClaims] = useState<PendingConfirmationRow[]>([]);
   const [quoteIdx, setQuoteIdx] = useState(0);
   const [showTrophies, setShowTrophies] = useState(false);
 
@@ -130,16 +138,18 @@ export default function DashboardScreen() {
       return getCategorySummary();
     })();
 
-    const [cats, rec, globalLedger, dailyRows] = await Promise.all([
+    const [cats, rec, globalLedger, dailyRows, claims] = await Promise.all([
       summaryPromise,
       getRecentExpenses(6),
       getGlobalLedgerSummary(),
       getDailySpendHeatmap(84),
+      getPendingConfirmations(),
     ]);
     setSummaries(cats);
     setRecent(rec);
     setLedger(globalLedger);
     setHeatmap(dailyRows);
+    setPendingClaims(claims);
 
     const unlocked = await recordAppCheckinAndEvaluate({
       justCheckedDuesIOwe: globalLedger.iOweTotal,
@@ -148,6 +158,24 @@ export default function DashboardScreen() {
     const snap = await getGoalsSnapshot();
     setGoals(snap);
   }, [celebrateSecrets, filter]);
+
+  const handleResolveClaim = useCallback(
+    async (claim: PendingConfirmationRow, approve: boolean) => {
+      const { createdAt } = await resolveFriendSplitClaim(
+        claim.expense_id,
+        claim.friend_id,
+        approve,
+      );
+      if (approve) {
+        const unlocked = await recordAppCheckinAndEvaluate({
+          justSettledCreatedAt: createdAt,
+        });
+        if (unlocked.length > 0) celebrateSecrets(unlocked);
+      }
+      void loadData();
+    },
+    [celebrateSecrets, loadData],
+  );
 
   useFocusEffect(
     useCallback(() => {
@@ -205,6 +233,10 @@ export default function DashboardScreen() {
           contentContainerStyle={styles.content}
           data={recent}
           keyExtractor={(item) => String(item.id)}
+          initialNumToRender={8}
+          maxToRenderPerBatch={8}
+          windowSize={5}
+          removeClippedSubviews={Platform.OS !== 'web'}
           ListHeaderComponent={
             <>
               {/* ═══ ZONE 1: Asymmetric Pretty-Brutalist Hero Grid ═══ */}
@@ -558,6 +590,51 @@ export default function DashboardScreen() {
                   <SpendHeatmap data={heatmap} />
                 </FadeSlideIn>
               </View>
+
+              {pendingClaims.length > 0 ? (
+                <View style={styles.claimsCard}>
+                  <View style={styles.sectionHeader}>
+                    <Text style={styles.sectionTitle}>PAYMENT CONFIRMATIONS</Text>
+                    <Text style={styles.sectionHint}>
+                      {pendingClaims.length} awaiting creator approval
+                    </Text>
+                  </View>
+                  {pendingClaims.map((c) => (
+                    <View
+                      key={`${c.expense_id}-${c.friend_id}`}
+                      style={styles.claimRow}
+                    >
+                      <TouchableOpacity
+                        style={{ flex: 1 }}
+                        onPress={() =>
+                          router.push(`/expense/${c.expense_id}` as `/expense/${string}`)
+                        }
+                      >
+                        <Text style={styles.claimTitle} numberOfLines={1}>
+                          {c.friend_name} marked {formatINR(c.total_owed)} paid
+                        </Text>
+                        <Text style={styles.claimSub} numberOfLines={1}>
+                          {c.merchant}
+                          {c.claimed_by_label ? ` · ${c.claimed_by_label}` : ''}
+                        </Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={styles.claimConfirmBtn}
+                        onPress={() => void handleResolveClaim(c, true)}
+                      >
+                        <Check size={13} color={THEME.mintInk} />
+                        <Text style={styles.claimConfirmText}>Confirm</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={styles.claimDeclineBtn}
+                        onPress={() => void handleResolveClaim(c, false)}
+                      >
+                        <X size={13} color={THEME.danger} />
+                      </TouchableOpacity>
+                    </View>
+                  ))}
+                </View>
+              ) : null}
 
               {/* ═══ ZONE 3: Quick Utilities (Aimg-inspired Open > cards) ═══ */}
               <View style={styles.sectionHeader}>
@@ -1205,6 +1282,41 @@ const createStyles = (THEME: AppTheme) =>
     letterSpacing: 1.2,
   },
   sectionHint: { color: THEME.textMuted, fontSize: 11, fontWeight: '600' },
+  claimsCard: {
+    backgroundColor: THEME.surface,
+    borderRadius: 16,
+    borderWidth: 1.5,
+    borderColor: THEME.borderStrong,
+    padding: 14,
+    marginBottom: 16,
+    gap: 10,
+  },
+  claimRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: THEME.border,
+  },
+  claimTitle: { color: THEME.textPrimary, fontSize: 13, fontWeight: '800' },
+  claimSub: { color: THEME.textMuted, fontSize: 11, marginTop: 2 },
+  claimConfirmBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: THEME.success,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 9,
+  },
+  claimConfirmText: { color: THEME.mintInk, fontSize: 11, fontWeight: '800' },
+  claimDeclineBtn: {
+    backgroundColor: THEME.dangerBg,
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    borderRadius: 9,
+  },
   quickAddBtn: {
     flexDirection: 'row',
     alignItems: 'center',

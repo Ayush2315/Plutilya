@@ -339,6 +339,12 @@ export default function SettingsScreen() {
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={styles.switchAccBtn}
+                  onPress={() => router.push('/profile/me' as `/profile/${string}`)}
+                >
+                  <Text style={styles.switchAccText}>My QR & Trust Report</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.switchAccBtn}
                   onPress={() => router.push('/auth')}
                 >
                   <Text style={styles.switchAccText}>Switch Account</Text>

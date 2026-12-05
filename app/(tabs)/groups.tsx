@@ -30,6 +30,7 @@ import {
   deleteFriend,
   getAllGroupsWithMembers,
   createGroup,
+  incrementFriendReminderCount,
   type GroupWithMembers,
 } from '../../src/db/groupsRepo';
 import {
@@ -438,6 +439,14 @@ export default function GroupsScreen() {
                             </Text>
                           </View>
                           <TouchableOpacity
+                            style={styles.profileChipBtn}
+                            onPress={() =>
+                              router.push(`/profile/${item.id}` as `/profile/${string}`)
+                            }
+                          >
+                            <Text style={styles.profileChipText}>Profile</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
                             style={styles.deleteBtn}
                             onPress={() => confirmDeleteFriend(item)}
                           >
@@ -537,6 +546,7 @@ export default function GroupsScreen() {
                   {inspectedFriend.net_balance > 0.005 && (
                     <SpringButton
                       onPress={async () => {
+                        await incrementFriendReminderCount(inspectedFriend.friend_id);
                         const msg = `Yo ${inspectedFriend.friend_name} 💀 quick reminder — net due is ${formatINR(inspectedFriend.net_balance)} on Plutilya. Send that check! 🌴`;
                         setInspectedFriend(null);
                         await shareText(msg, `Remind ${inspectedFriend.friend_name}`);
@@ -550,6 +560,27 @@ export default function GroupsScreen() {
                       </View>
                     </SpringButton>
                   )}
+
+                  <SpringButton
+                    onPress={() => {
+                      const fid = inspectedFriend.friend_id;
+                      setInspectedFriend(null);
+                      router.push(`/profile/${fid}` as `/profile/${string}`);
+                    }}
+                    containerStyle={{ width: '100%', marginTop: 10 }}
+                    style={{ width: '100%' }}
+                  >
+                    <View
+                      style={[
+                        styles.inspectShareBtn,
+                        { backgroundColor: THEME.surfaceElevated, borderWidth: 1, borderColor: THEME.border },
+                      ]}
+                    >
+                      <Text style={[styles.inspectShareText, { color: THEME.textPrimary }]}>
+                        View Profile, QR & Trust Report
+                      </Text>
+                    </View>
+                  </SpringButton>
                 </View>
               );
             })()}
@@ -852,6 +883,15 @@ const createStyles = (THEME: AppTheme) =>
     borderWidth: 1,
   },
   statusPillText: { fontSize: 11, fontWeight: '800' },
+  profileChipBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 9,
+    backgroundColor: THEME.field,
+    borderWidth: 1,
+    borderColor: THEME.border,
+  },
+  profileChipText: { color: THEME.textPrimary, fontSize: 11, fontWeight: '700' },
   deleteBtn: {
     width: 34,
     height: 34,

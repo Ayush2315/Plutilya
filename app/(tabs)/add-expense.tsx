@@ -48,7 +48,8 @@ import {
 import { recordAppCheckinAndEvaluate } from '../../src/services/achievementsEngine';
 import { useViceFeedback } from '../../src/context/ViceFeedbackContext';
 import { showNotice } from '../../src/utils/dialogs';
-import type { ExpenseSource, Friend } from '../../src/types/models';
+import type { ExpensePaymentState, ExpenseSource, Friend } from '../../src/types/models';
+import { useAuth } from '../../src/context/AuthContext';
 import { useTheme, useThemedStyles } from '../../src/context/ThemeContext';
 import { hardShadow, MONO_FONT, TABULAR_NUMS, type AppTheme } from '../../src/theme/theme';
 import { CategoryIcon } from '../../src/components/ui/CategoryIcon';
@@ -88,7 +89,10 @@ export default function AddExpenseScreen() {
   const [appKey, setAppKey] = useState('');
   const [customApp, setCustomApp] = useState('');
   const [notes, setNotes] = useState('');
+  const { user } = useAuth();
   const [paidByFriendId, setPaidByFriendId] = useState<number | null>(null);
+  const [paymentState, setPaymentState] = useState<ExpensePaymentState>('paid');
+  const [isImmutable, setIsImmutable] = useState(false);
   const [friends, setFriends] = useState<Friend[]>([]);
   const [expenseSource, setExpenseSource] = useState<ExpenseSource>('manual');
   const [saving, setSaving] = useState(false);
@@ -143,6 +147,8 @@ export default function AddExpenseScreen() {
     setCustomApp('');
     setNotes('');
     setPaidByFriendId(null);
+    setPaymentState('paid');
+    setIsImmutable(false);
     setExpenseSource('manual');
     setScanImageUri(null);
     setScanning(false);
@@ -345,7 +351,10 @@ export default function AddExpenseScreen() {
         app_name: resolvedAppName(),
         notes: notes.trim() || null,
         source: expenseSource,
-        paid_by_friend_id: paidByFriendId,
+        paid_by_friend_id: paymentState === 'unpaid' ? null : paidByFriendId,
+        payment_state: paymentState,
+        created_by_user_id: user?.id ?? null,
+        is_immutable: isImmutable,
       };
 
       let savedId: number;
@@ -526,54 +535,84 @@ export default function AddExpenseScreen() {
                     onChangeText={setMerchant}
                   />
 
-                  {friends.length > 0 && (
-                    <>
-                      <Text style={styles.label}>Paid By</Text>
-                      <View style={styles.chipWrapGrid}>
+                  <Text style={styles.label}>Paid By</Text>
+                  <View style={styles.chipWrapGrid}>
+                    <SpringButton
+                      onPress={() => {
+                        setPaymentState('paid');
+                        setPaidByFriendId(null);
+                      }}
+                      scaleTo={0.95}
+                    >
+                      <View
+                        style={[
+                          styles.chip,
+                          paymentState === 'paid' &&
+                            paidByFriendId === null &&
+                            styles.chipActive,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.chipLabel,
+                            paymentState === 'paid' &&
+                              paidByFriendId === null &&
+                              styles.chipLabelActive,
+                          ]}
+                        >
+                          Me (You Paid)
+                        </Text>
+                      </View>
+                    </SpringButton>
+                    <SpringButton
+                      onPress={() => {
+                        setPaymentState('unpaid');
+                        setPaidByFriendId(null);
+                      }}
+                      scaleTo={0.95}
+                    >
+                      <View
+                        style={[
+                          styles.chip,
+                          paymentState === 'unpaid' && styles.chipActive,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.chipLabel,
+                            paymentState === 'unpaid' && styles.chipLabelActive,
+                          ]}
+                        >
+                          No One Paid Yet
+                        </Text>
+                      </View>
+                    </SpringButton>
+                    {friends.map((f) => {
+                      const active =
+                        paymentState === 'paid' && paidByFriendId === f.id;
+                      return (
                         <SpringButton
-                          onPress={() => setPaidByFriendId(null)}
+                          key={f.id}
+                          onPress={() => {
+                            setPaymentState('paid');
+                            setPaidByFriendId(f.id);
+                          }}
                           scaleTo={0.95}
                         >
-                          <View
-                            style={[
-                              styles.chip,
-                              paidByFriendId === null && styles.chipActive,
-                            ]}
-                          >
+                          <View style={[styles.chip, active && styles.chipActive]}>
                             <Text
                               style={[
                                 styles.chipLabel,
-                                paidByFriendId === null && styles.chipLabelActive,
+                                active && styles.chipLabelActive,
                               ]}
                             >
-                              Me (You Paid)
+                              {f.name}
                             </Text>
                           </View>
                         </SpringButton>
-                        {friends.map((f) => {
-                          const active = paidByFriendId === f.id;
-                          return (
-                            <SpringButton
-                              key={f.id}
-                              onPress={() => setPaidByFriendId(f.id)}
-                              scaleTo={0.95}
-                            >
-                              <View style={[styles.chip, active && styles.chipActive]}>
-                                <Text
-                                  style={[
-                                    styles.chipLabel,
-                                    active && styles.chipLabelActive,
-                                  ]}
-                                >
-                                  {f.name}
-                                </Text>
-                              </View>
-                            </SpringButton>
-                          );
-                        })}
-                      </View>
-                    </>
-                  )}
+                      );
+                    })}
+                  </View>
 
                   <Text style={styles.label}>Category</Text>
                   <View style={styles.pillGrid}>
@@ -609,6 +648,23 @@ export default function AddExpenseScreen() {
                         </View>
                       );
                     })}
+                  </View>
+
+                  <View style={styles.itemizeCard}>
+                    <View style={styles.toggleRow}>
+                      <View style={{ flex: 1, paddingRight: 10 }}>
+                        <Text style={styles.toggleLabel}>Immutable / Separate Balance</Text>
+                        <Text style={styles.toggleSub}>
+                          Don&apos;t net with other spends · Creator-only settle
+                        </Text>
+                      </View>
+                      <Switch
+                        value={isImmutable}
+                        onValueChange={setIsImmutable}
+                        trackColor={{ false: THEME.border, true: THEME.yellow }}
+                        thumbColor={isImmutable ? THEME.yellowInk : THEME.textSecondary}
+                      />
+                    </View>
                   </View>
 
                   <Text style={styles.label}>App Used</Text>
@@ -999,6 +1055,7 @@ const createStyles = (THEME: AppTheme) =>
   },
   toggleTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   toggleLabel: { color: THEME.textPrimary, fontSize: 15, fontWeight: '800' },
+  toggleSub: { color: THEME.textMuted, fontSize: 11, marginTop: 2 },
   itemSection: { marginTop: 12 },
   addItemRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
   itemNameInput: { flex: 1, paddingVertical: 10, fontSize: 14 },

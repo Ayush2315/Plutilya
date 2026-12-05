@@ -3,6 +3,10 @@ export type ExpenseSource = 'sms' | 'notification' | 'ocr' | 'manual';
 
 export type SplitDirection = 'owed_to_me' | 'i_owe';
 
+export type ExpensePaymentState = 'paid' | 'unpaid';
+
+export type SplitSettlementStatus = 'unpaid' | 'pending_confirmation' | 'paid';
+
 // ─── Expenses ────────────────────────────────────────────────────────
 export interface Expense {
   id: number;
@@ -14,6 +18,9 @@ export interface Expense {
   timestamp: string; // UTC 'YYYY-MM-DD HH:MM:SS' or ISO 8601
   notes: string | null;
   paid_by_friend_id?: number | null;
+  payment_state?: ExpensePaymentState;
+  created_by_user_id?: number | null;
+  is_immutable?: boolean | number;
 }
 
 // ─── Expense Items (line items on a receipt) ─────────────────────────
@@ -30,6 +37,11 @@ export interface Friend {
   id: number;
   name: string;
   phone_number: string | null;
+  payment_qr_uri?: string | null;
+  avatar_url?: string | null;
+  bio?: string | null;
+  is_public?: number;
+  reminder_count?: number;
 }
 
 // ─── Groups ──────────────────────────────────────────────────────────
@@ -53,6 +65,9 @@ export interface ItemSplit {
   share_quantity: number;
   share_amount: number;
   is_settled: boolean; // stored as INTEGER 0/1 in SQLite
+  settlement_status?: SplitSettlementStatus;
+  claimed_paid_at?: string | null;
+  claimed_by_label?: string | null;
   direction?: SplitDirection;
   created_at?: string | null;
   settled_at?: string | null;

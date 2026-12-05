@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import {
   Platform,
   Pressable,
@@ -26,7 +26,7 @@ interface DayCell {
   count: number;
 }
 
-export function SpendHeatmap({ data }: { data: DailySpendRow[] }) {
+export const SpendHeatmap = memo(function SpendHeatmap({ data }: { data: DailySpendRow[] }) {
   const { theme, isDark } = useTheme();
   const styles = useThemedStyles(createStyles);
   const [tone, setTone] = useState<InkTone>('primary');
@@ -240,7 +240,7 @@ export function SpendHeatmap({ data }: { data: DailySpendRow[] }) {
       </View>
     </View>
   );
-}
+});
 
 const createStyles = (THEME: AppTheme) =>
   StyleSheet.create({
