@@ -282,8 +282,22 @@ export async function toggleFriendExpenseSettled(
   expenseId: number,
   friendId: number,
   settled: boolean,
+  actingUserId?: number | null,
 ): Promise<{ createdAt: string | null }> {
   const db = await getDb();
+  const expRows = await db.getAllAsync<{ created_by_user_id: number | null }>(
+    `SELECT created_by_user_id FROM expenses WHERE id = ?`,
+    [expenseId],
+  );
+  const exp = expRows[0];
+  if (
+    exp &&
+    exp.created_by_user_id != null &&
+    actingUserId !== exp.created_by_user_id
+  ) {
+    throw new Error('Only the spend creator can directly mark this split as paid.');
+  }
+
   let createdAt: string | null = null;
   if (settled) {
     const existing = await db.getAllAsync<{ created_at: string | null }>(
@@ -317,6 +331,13 @@ export async function claimFriendSplitPaid(
   claimedByLabel?: string | null,
 ): Promise<void> {
   const db = await getDb();
+  const expRows = await db.getAllAsync<{ is_immutable: number }>(
+    `SELECT COALESCE(is_immutable, 0) AS is_immutable FROM expenses WHERE id = ?`,
+    [expenseId],
+  );
+  if (expRows[0]?.is_immutable === 1) {
+    throw new Error('Immutable spends can only be marked paid by the creator.');
+  }
   await db.runAsync(
     `UPDATE item_splits
      SET is_settled = 0,
@@ -334,8 +355,9 @@ export async function resolveFriendSplitClaim(
   expenseId: number,
   friendId: number,
   approve: boolean,
+  actingUserId?: number | null,
 ): Promise<{ createdAt: string | null }> {
-  return toggleFriendExpenseSettled(expenseId, friendId, approve);
+  return toggleFriendExpenseSettled(expenseId, friendId, approve, actingUserId);
 }
 
 /** Lightweight query for pending participant payment confirmations awaiting creator approval. */

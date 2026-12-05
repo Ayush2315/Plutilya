@@ -95,6 +95,7 @@ export default function ExpenseDetailScreen() {
         expenseId,
         friendId,
         nextSettled,
+        user?.id ?? null,
       );
       if (nextSettled) {
         const unlocked = await recordAppCheckinAndEvaluate({
@@ -122,6 +123,7 @@ export default function ExpenseDetailScreen() {
         expenseId,
         friendId,
         approve,
+        user?.id ?? null,
       );
       if (approve) {
         const unlocked = await recordAppCheckinAndEvaluate({
@@ -135,9 +137,9 @@ export default function ExpenseDetailScreen() {
   );
 
   const handleMarkExpensePaid = useCallback(async () => {
-    await markExpenseAsPaid(expenseId, null);
+    await markExpenseAsPaid(expenseId, null, user?.id ?? null);
     void load();
-  }, [expenseId, load]);
+  }, [expenseId, load, user?.id]);
 
   async function handleShare() {
     if (!expense) return;

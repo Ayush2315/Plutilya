@@ -4,6 +4,9 @@ import {
   deriveUsernameSuggestion,
   hashPassword,
   normalizeUsername,
+  sanitizeImageUri,
+  sanitizePhoneNumber,
+  sanitizeText,
   validateEmail,
   validatePassword,
   validateUsername,
@@ -170,7 +173,12 @@ export async function registerWithEmail(params: {
   }
 
   const passwordHash = hashPassword(params.password);
-  const displayName = (params.displayName ?? '').trim() || `@${userCheck.normalized}`;
+  const displayName =
+    sanitizeText(params.displayName ?? '', 50) || `@${userCheck.normalized}`;
+  const cleanPhone = params.phoneNumber
+    ? sanitizePhoneNumber(params.phoneNumber) || null
+    : null;
+  const cleanQr = sanitizeImageUri(params.paymentQrUri);
 
   const result = await db.runAsync(
     `INSERT INTO users (username, display_name, email, password_hash, auth_provider, phone_number, payment_qr_uri)
@@ -180,8 +188,8 @@ export async function registerWithEmail(params: {
       displayName,
       emailCheck.normalized,
       passwordHash,
-      params.phoneNumber?.trim() || null,
-      params.paymentQrUri || null,
+      cleanPhone,
+      cleanQr,
     ],
   );
 
@@ -189,6 +197,19 @@ export async function registerWithEmail(params: {
   if (!created) throw new Error('Failed to create account.');
   await setActiveUserSession(created.id);
   return created;
+}
+
+const loginAttempts = new Map<string, { count: number; lockUntil: number }>();
+const MAX_LOGIN_ATTEMPTS = 5;
+const LOCKOUT_MS = 60_000;
+
+function recordFailedLogin(key: string): void {
+  const cur = loginAttempts.get(key) ?? { count: 0, lockUntil: 0 };
+  const nextCount = cur.count + 1;
+  loginAttempts.set(key, {
+    count: nextCount,
+    lockUntil: nextCount >= MAX_LOGIN_ATTEMPTS ? Date.now() + LOCKOUT_MS : 0,
+  });
 }
 
 export async function loginWithEmail(
@@ -199,23 +220,41 @@ export async function loginWithEmail(
   if (!trimmed) throw new Error('Enter your email or @username.');
   if (!password) throw new Error('Enter your password.');
 
-  const db = await getDb();
   const isEmail = trimmed.includes('@') && !trimmed.startsWith('@');
   const lookup = isEmail ? trimmed.toLowerCase() : normalizeUsername(trimmed);
 
+  const attemptState = loginAttempts.get(lookup);
+  if (attemptState && attemptState.lockUntil > Date.now()) {
+    const secs = Math.ceil((attemptState.lockUntil - Date.now()) / 1000);
+    throw new Error(`Too many failed attempts. Try again in ${secs}s.`);
+  }
+
+  const db = await getDb();
   const rows = isEmail
     ? await db.getAllAsync<UserRow>(`SELECT * FROM users WHERE email = ?`, [lookup])
     : await db.getAllAsync<UserRow>(`SELECT * FROM users WHERE username = ?`, [lookup]);
 
   const user = rows[0];
   if (!user) {
-    throw new Error('No account found for that email or @username.');
+    recordFailedLogin(lookup);
+    throw new Error('Invalid credentials.');
   }
   if (user.auth_provider === 'google' && !user.password_hash) {
     throw new Error('This account uses Google Sign-In. Continue with Google instead.');
   }
   if (!user.password_hash || !verifyPassword(password, user.password_hash)) {
-    throw new Error('Incorrect password.');
+    recordFailedLogin(lookup);
+    throw new Error('Invalid credentials.');
+  }
+
+  loginAttempts.delete(lookup);
+
+  // Transparently upgrade legacy SHA-256 hashes to PBKDF2-HMAC-SHA256
+  if (!user.password_hash.startsWith('pbkdf2$')) {
+    await db.runAsync(`UPDATE users SET password_hash = ? WHERE id = ?`, [
+      hashPassword(password),
+      user.id,
+    ]);
   }
 
   const pub = toPublicUser(user);
@@ -315,26 +354,28 @@ export async function updateUserProfile(
 
   const nextDisplay =
     updates.displayName !== undefined
-      ? updates.displayName.trim() || `@${nextUsername}`
+      ? sanitizeText(updates.displayName, 50) || `@${nextUsername}`
       : current.display_name;
 
   const nextPhone =
     updates.phoneNumber !== undefined
-      ? updates.phoneNumber?.trim() || null
+      ? sanitizePhoneNumber(updates.phoneNumber ?? '') || null
       : current.phone_number;
 
   const nextQr =
     updates.paymentQrUri !== undefined
-      ? updates.paymentQrUri || null
+      ? sanitizeImageUri(updates.paymentQrUri)
       : current.payment_qr_uri;
 
   const nextAvatar =
     updates.avatarUrl !== undefined
-      ? updates.avatarUrl || null
+      ? sanitizeImageUri(updates.avatarUrl)
       : current.avatar_url;
 
   const nextBio =
-    updates.bio !== undefined ? updates.bio?.trim() || null : current.bio;
+    updates.bio !== undefined
+      ? sanitizeText(updates.bio ?? '', 160, true) || null
+      : current.bio;
 
   const nextPublic =
     updates.isPublic !== undefined ? (updates.isPublic ? 1 : 0) : current.is_public ?? 1;

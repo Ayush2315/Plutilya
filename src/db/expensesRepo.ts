@@ -66,8 +66,21 @@ export async function addExpense(input: AddExpenseInput): Promise<number> {
 export async function markExpenseAsPaid(
   expenseId: number,
   paidByFriendId: number | null = null,
+  actingUserId?: number | null,
 ): Promise<void> {
   const db = await getDb();
+  const rows = await db.getAllAsync<{ created_by_user_id: number | null }>(
+    `SELECT created_by_user_id FROM expenses WHERE id = ?`,
+    [expenseId],
+  );
+  const exp = rows[0];
+  if (
+    exp &&
+    exp.created_by_user_id != null &&
+    actingUserId !== exp.created_by_user_id
+  ) {
+    throw new Error('Only the spend creator can mark this spend as paid.');
+  }
   await db.runAsync(
     `UPDATE expenses SET payment_state = 'paid', paid_by_friend_id = ? WHERE id = ?`,
     [paidByFriendId, expenseId],

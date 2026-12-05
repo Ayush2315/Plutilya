@@ -165,6 +165,7 @@ export default function DashboardScreen() {
         claim.expense_id,
         claim.friend_id,
         approve,
+        user?.id ?? null,
       );
       if (approve) {
         const unlocked = await recordAppCheckinAndEvaluate({
