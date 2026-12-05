@@ -36,6 +36,14 @@ function hookWebUnloadRelease(): void {
   window.addEventListener('beforeunload', release);
 }
 
+async function openAndProbe(dbName: string): Promise<SQLite.SQLiteDatabase> {
+  const db = await SQLite.openDatabaseAsync(dbName);
+  // Trigger actual OPFS SyncAccessHandle acquisition immediately so any multi-tab
+  // lock error is caught right here instead of later in schema.ts or repos.
+  await db.execAsync('SELECT 1;');
+  return db;
+}
+
 /**
  * Opens the shared Plutilya SQLite database (cached per tab/process).
  * On Web, if another open tab holds the OPFS SyncAccessHandle lock on `plutilya.db`,
@@ -49,7 +57,7 @@ export function openPlutilyaDb(): Promise<SQLite.SQLiteDatabase> {
 
   _dbPromise = (async () => {
     try {
-      const db = await SQLite.openDatabaseAsync(PRIMARY_DB_NAME);
+      const db = await openAndProbe(PRIMARY_DB_NAME);
       _resolvedDb = db;
       _isSecondaryTab = false;
       return db;
@@ -62,7 +70,7 @@ export function openPlutilyaDb(): Promise<SQLite.SQLiteDatabase> {
       // Brief retry in case the previous tab/refresh is still releasing OPFS
       await new Promise((r) => setTimeout(r, 280));
       try {
-        const dbRetry = await SQLite.openDatabaseAsync(PRIMARY_DB_NAME);
+        const dbRetry = await openAndProbe(PRIMARY_DB_NAME);
         _resolvedDb = dbRetry;
         _isSecondaryTab = false;
         return dbRetry;
@@ -73,7 +81,7 @@ export function openPlutilyaDb(): Promise<SQLite.SQLiteDatabase> {
         }
         // Genuine concurrent tab: open an isolated tab DB so UI & Cloud Sync still work
         const tabDbName = `plutilya_tab_${Date.now().toString(36)}.db`;
-        const fallbackDb = await SQLite.openDatabaseAsync(tabDbName);
+        const fallbackDb = await openAndProbe(tabDbName);
         _resolvedDb = fallbackDb;
         _isSecondaryTab = true;
         return fallbackDb;
