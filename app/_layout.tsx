@@ -5,6 +5,7 @@ import { View, Text, StyleSheet, ActivityIndicator, Platform } from 'react-nativ
 import { LinearGradient } from 'expo-linear-gradient';
 import * as SQLite from 'expo-sqlite';
 import { initDatabase } from '../src/db/schema';
+import { isSecondaryTabDb } from '../src/db/dbClient';
 import { initAutoCapture } from '../src/services/autoCapture';
 import { ThemeProvider, useTheme, useThemedStyles } from '../src/context/ThemeContext';
 import { AuthProvider, useAuth } from '../src/context/AuthContext';
@@ -103,6 +104,13 @@ function RootShell() {
   return (
     <DesktopFrame>
       <ViceFeedbackProvider>
+        {isSecondaryTabDb() ? (
+          <View style={styles.secondaryTabBanner}>
+            <Text style={styles.secondaryTabBannerText}>
+              Secondary tab mode (another tab holds primary local DB) — Cloud Sync & UI active
+            </Text>
+          </View>
+        ) : null}
         <Stack
           screenOptions={{
             headerStyle: { backgroundColor: theme.sidebar },
@@ -181,6 +189,20 @@ const createStyles = (THEME: AppTheme) =>
       color: THEME.danger,
       fontSize: 16,
       paddingHorizontal: 24,
+      textAlign: 'center',
+    },
+    secondaryTabBanner: {
+      backgroundColor: THEME.warningBg,
+      paddingVertical: 6,
+      paddingHorizontal: 14,
+      borderBottomWidth: 1,
+      borderBottomColor: THEME.border,
+      alignItems: 'center',
+    },
+    secondaryTabBannerText: {
+      color: THEME.warning,
+      fontSize: 11,
+      fontWeight: '700',
       textAlign: 'center',
     },
   });

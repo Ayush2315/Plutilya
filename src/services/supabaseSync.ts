@@ -1,4 +1,5 @@
-import * as SQLite from 'expo-sqlite';
+import type * as SQLite from 'expo-sqlite';
+import { openPlutilyaDb } from '../db/dbClient';
 import type { UserAccount } from '../db/authRepo';
 import { getSetting, setSetting } from '../db/settingsRepo';
 import { getMyTrustReport } from '../db/splitsRepo';
@@ -42,7 +43,7 @@ export interface RemoteProfileRecord {
 }
 
 async function getDb(): Promise<SQLite.SQLiteDatabase> {
-  return SQLite.openDatabaseAsync(DB_NAME);
+  return openPlutilyaDb();
 }
 
 export async function getSupabaseConfig(): Promise<SupabaseConfigState> {

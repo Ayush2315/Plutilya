@@ -1,11 +1,10 @@
-import * as SQLite from 'expo-sqlite';
+import type * as SQLite from 'expo-sqlite';
+import { openPlutilyaDb } from './dbClient';
 import type { Expense, ExpensePaymentState, ExpenseSource } from '../types/models';
 
-const DB_NAME = 'plutilya.db';
-
-/** Lazily resolved handle — same underlying connection opened in schema.ts. */
+/** Lazily resolved handle — shared per-tab connection from dbClient.ts. */
 async function getDb(): Promise<SQLite.SQLiteDatabase> {
-  return SQLite.openDatabaseAsync(DB_NAME);
+  return openPlutilyaDb();
 }
 
 // ─── Input type for expense creation ─────────────────────────────────

@@ -1,12 +1,11 @@
-import * as SQLite from 'expo-sqlite';
+import type * as SQLite from 'expo-sqlite';
+import { openPlutilyaDb } from './dbClient';
 import type { Expense, ExpenseItem, ExpensePaymentState, ExpenseSource } from '../types/models';
 import type { AddExpenseInput } from './expensesRepo';
 import type { ItemSuggestion } from '../constants/itemCatalog';
 
-const DB_NAME = 'plutilya.db';
-
 async function getDb(): Promise<SQLite.SQLiteDatabase> {
-  return SQLite.openDatabaseAsync(DB_NAME);
+  return openPlutilyaDb();
 }
 
 // ─── Item input for saving ───────────────────────────────────────────

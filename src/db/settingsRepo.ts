@@ -1,10 +1,10 @@
-import * as SQLite from 'expo-sqlite';
+import type * as SQLite from 'expo-sqlite';
+import { openPlutilyaDb } from './dbClient';
 
-const DB_NAME = 'plutilya.db';
 let _tableEnsured = false;
 
 async function getDb(): Promise<SQLite.SQLiteDatabase> {
-  const db = await SQLite.openDatabaseAsync(DB_NAME);
+  const db = await openPlutilyaDb();
   if (!_tableEnsured) {
     await db.execAsync(
       `CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT);`,

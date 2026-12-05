@@ -1,10 +1,8 @@
 import { Platform } from 'react-native';
-import * as SQLite from 'expo-sqlite';
 import { File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
+import { openPlutilyaDb } from '../db/dbClient';
 import type { Expense } from '../types/models';
-
-const DB_NAME = 'plutilya.db';
 
 export interface CsvExportResult {
   exported: boolean;
@@ -34,7 +32,7 @@ function formatLocalDateStamp(date: Date): string {
  * Exports all expenses (newest first) to a cache CSV file and opens the OS share sheet.
  */
 export async function exportExpensesToCsv(): Promise<CsvExportResult> {
-  const db = await SQLite.openDatabaseAsync(DB_NAME);
+  const db = await openPlutilyaDb();
   const rows = await db.getAllAsync<Expense>(
     `SELECT * FROM expenses ORDER BY timestamp DESC, id DESC`,
   );

@@ -1,7 +1,6 @@
 import { Platform } from 'react-native';
-import * as SQLite from 'expo-sqlite';
-
-const DB_NAME = 'plutilya.db';
+import type * as SQLite from 'expo-sqlite';
+import { openPlutilyaDb } from './dbClient';
 
 async function ensureColumn(
   db: SQLite.SQLiteDatabase,
@@ -20,7 +19,7 @@ async function ensureColumn(
  * Call once at app startup.
  */
 export async function initDatabase(): Promise<SQLite.SQLiteDatabase> {
-  const db = await SQLite.openDatabaseAsync(DB_NAME);
+  const db = await openPlutilyaDb();
 
   if (Platform.OS !== 'web') {
     try {

@@ -1,4 +1,5 @@
-import * as SQLite from 'expo-sqlite';
+import type * as SQLite from 'expo-sqlite';
+import { openPlutilyaDb } from './dbClient';
 import { getSetting, setSetting } from './settingsRepo';
 import {
   deriveUsernameSuggestion,
@@ -44,7 +45,7 @@ interface UserRow extends UserAccount {
 let _usersTableEnsured = false;
 
 async function getDb(): Promise<SQLite.SQLiteDatabase> {
-  const db = await SQLite.openDatabaseAsync(DB_NAME);
+  const db = await openPlutilyaDb();
   if (!_usersTableEnsured) {
     await db.execAsync(`
       CREATE TABLE IF NOT EXISTS users (

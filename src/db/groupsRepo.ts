@@ -1,10 +1,9 @@
-import * as SQLite from 'expo-sqlite';
+import type * as SQLite from 'expo-sqlite';
+import { openPlutilyaDb } from './dbClient';
 import type { Friend, Group } from '../types/models';
 
-const DB_NAME = 'plutilya.db';
-
 async function getDb(): Promise<SQLite.SQLiteDatabase> {
-  return SQLite.openDatabaseAsync(DB_NAME);
+  return openPlutilyaDb();
 }
 
 // ─── Composite types ─────────────────────────────────────────────────
