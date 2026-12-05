@@ -1,7 +1,10 @@
 /** Pure-TS helpers for Supabase URL validation and cross-device expense deduplication. */
 
 export function sanitizeSupabaseUrl(raw: string): string | null {
-  const trimmed = raw.trim().replace(/\/+$/, '');
+  const trimmed = raw
+    .trim()
+    .replace(/\/rest\/v1\/?$/i, '')
+    .replace(/\/+$/, '');
   if (!trimmed) return null;
   if (!/^https:\/\/[a-z0-9.-]+\.[a-z]{2,}(:\d+)?$/i.test(trimmed)) {
     return null;

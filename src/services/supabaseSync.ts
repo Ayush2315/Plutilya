@@ -98,24 +98,30 @@ export async function saveSupabaseConfig(
   };
 }
 
+function buildRestHeaders(anonKey: string, token?: string | null): Record<string, string> {
+  const headers: Record<string, string> = { apikey: anonKey };
+  const candidate = token || (anonKey.startsWith('eyJ') ? anonKey : null);
+  if (candidate && candidate.startsWith('eyJ')) {
+    headers.Authorization = `Bearer ${candidate}`;
+  }
+  return headers;
+}
+
 export async function testSupabaseConnection(): Promise<{ ok: boolean; message: string }> {
   const cfg = await getSupabaseConfig();
   if (!cfg.url || !cfg.anonKey) {
-    return { ok: false, message: 'Enter both Supabase URL and Anon Key first.' };
+    return { ok: false, message: 'Enter both Supabase URL and Publishable / Anon Key first.' };
   }
-  const resp = await fetch(`${cfg.url}/rest/v1/`, {
-    headers: {
-      apikey: cfg.anonKey,
-      Authorization: `Bearer ${cfg.anonKey}`,
-    },
+  const resp = await fetch(`${cfg.url}/auth/v1/settings`, {
+    headers: buildRestHeaders(cfg.anonKey),
   });
   if (!resp.ok) {
     return {
       ok: false,
-      message: `Supabase returned HTTP ${resp.status}. Check your URL and Anon Key.`,
+      message: `Supabase returned HTTP ${resp.status}. Check your URL and Key.`,
     };
   }
-  return { ok: true, message: 'Connected to Supabase REST API!' };
+  return { ok: true, message: 'Connected to Supabase!' };
 }
 
 export async function signInCloudAccount(params: {
@@ -357,14 +363,11 @@ export async function fetchRemoteProfileByUsername(
   const clean = normalizeUsername(rawUsername);
   if (!clean) return null;
 
-  const token = (await getSetting(SUPABASE_TOKEN_KEY)) || cfg.anonKey;
+  const token = await getSetting(SUPABASE_TOKEN_KEY);
   const resp = await fetch(
     `${cfg.url}/rest/v1/profiles?username=eq.${encodeURIComponent(clean)}&select=*&limit=1`,
     {
-      headers: {
-        apikey: cfg.anonKey,
-        Authorization: `Bearer ${token}`,
-      },
+      headers: buildRestHeaders(cfg.anonKey, token),
     },
   );
   if (!resp.ok) return null;
