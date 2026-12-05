@@ -128,6 +128,8 @@ export async function initDatabase(): Promise<SQLite.SQLiteDatabase> {
   await ensureColumn(db, 'expenses', 'payment_state', "TEXT NOT NULL DEFAULT 'paid'");
   await ensureColumn(db, 'expenses', 'created_by_user_id', 'INTEGER');
   await ensureColumn(db, 'expenses', 'is_immutable', 'INTEGER NOT NULL DEFAULT 0');
+  await ensureColumn(db, 'expenses', 'sync_id', 'TEXT');
+  await ensureColumn(db, 'expenses', 'synced_at', 'TEXT');
   await ensureColumn(db, 'friends', 'payment_qr_uri', 'TEXT');
   await ensureColumn(db, 'friends', 'avatar_url', 'TEXT');
   await ensureColumn(db, 'friends', 'bio', 'TEXT');

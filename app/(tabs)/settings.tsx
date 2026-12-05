@@ -15,10 +15,12 @@ import {
   AtSign,
   Bell,
   Clock,
+  Cloud,
   Download,
   ScanLine,
   FlaskConical,
   LogOut,
+  RefreshCw,
   Search,
   Save,
   Smartphone,
@@ -41,6 +43,15 @@ import {
   type ReminderCadence,
 } from '../../src/services/reminderService';
 import { exportExpensesToCsv } from '../../src/services/csvExport';
+import {
+  getSupabaseConfig,
+  saveSupabaseConfig,
+  signInCloudAccount,
+  signOutCloudAccount,
+  syncWithSupabase,
+  testSupabaseConnection,
+  type SupabaseConfigState,
+} from '../../src/services/supabaseSync';
 import { showNotice } from '../../src/utils/dialogs';
 import { useViceFeedback } from '../../src/context/ViceFeedbackContext';
 import * as NotificationListener from '../../modules/notification-listener';
@@ -89,6 +100,14 @@ export default function SettingsScreen() {
   const [googleIdDraft, setGoogleIdDraft] = useState(googleClientId ?? '');
   const [savingProfile, setSavingProfile] = useState(false);
 
+  // ── Cloud Sync (Supabase) state ──────────────
+  const [cloudCfg, setCloudCfg] = useState<SupabaseConfigState | null>(null);
+  const [sbUrlDraft, setSbUrlDraft] = useState('');
+  const [sbKeyDraft, setSbKeyDraft] = useState('');
+  const [sbEmailDraft, setSbEmailDraft] = useState(user?.email ?? '');
+  const [sbPassDraft, setSbPassDraft] = useState('');
+  const [syncingCloud, setSyncingCloud] = useState(false);
+
   useEffect(() => {
     setUsernameDraft(user?.username ?? '');
     setDisplayNameDraft(user?.display_name ?? '');
@@ -114,6 +133,11 @@ export default function SettingsScreen() {
       getSetting(GEMINI_KEY_SETTING).then((existing) => {
         setHasSavedKey(Boolean(existing));
         if (existing) setApiKeyInput(existing);
+      });
+      getSupabaseConfig().then((cfg) => {
+        setCloudCfg(cfg);
+        if (cfg.url) setSbUrlDraft(cfg.url);
+        if (cfg.anonKey) setSbKeyDraft(cfg.anonKey);
       });
     }, []),
   );
@@ -266,6 +290,60 @@ export default function SettingsScreen() {
     );
   }
 
+  async function handleSaveAndTestSupabase() {
+    setSyncingCloud(true);
+    try {
+      await saveSupabaseConfig(sbUrlDraft, sbKeyDraft);
+      const res = await testSupabaseConnection();
+      const updated = await getSupabaseConfig();
+      setCloudCfg(updated);
+      showNotice(res.ok ? 'Supabase Connected' : 'Connection Check', res.message);
+    } catch (e: unknown) {
+      showNotice('Supabase Error', e instanceof Error ? e.message : 'Could not save config.');
+    } finally {
+      setSyncingCloud(false);
+    }
+  }
+
+  async function handleCloudAuth(isSignUp: boolean) {
+    if (!sbEmailDraft.trim() || !sbPassDraft) {
+      showNotice('Missing Credentials', 'Enter your email and password for Cloud Sync.');
+      return;
+    }
+    setSyncingCloud(true);
+    try {
+      await signInCloudAccount({
+        email: sbEmailDraft,
+        password: sbPassDraft,
+        isSignUp,
+        localUser: user,
+      });
+      setSbPassDraft('');
+      setCloudCfg(await getSupabaseConfig());
+      showNotice('Cloud Session Active', 'Signed in to Supabase. Tap Sync Now to sync your ledger.');
+    } catch (e: unknown) {
+      showNotice('Cloud Auth Error', e instanceof Error ? e.message : 'Cloud sign-in failed.');
+    } finally {
+      setSyncingCloud(false);
+    }
+  }
+
+  async function handleSyncNow() {
+    setSyncingCloud(true);
+    try {
+      const res = await syncWithSupabase(user);
+      setCloudCfg(await getSupabaseConfig());
+      showNotice(
+        'Sync Complete',
+        `Pushed ${res.pushed} expense(s) and pulled ${res.pulled} new expense(s).`,
+      );
+    } catch (e: unknown) {
+      showNotice('Sync Error', e instanceof Error ? e.message : 'Sync failed.');
+    } finally {
+      setSyncingCloud(false);
+    }
+  }
+
   return (
     <ViceScreen>
       <ScrollView
@@ -393,6 +471,138 @@ export default function SettingsScreen() {
               <Text style={styles.saveKeyBtnText}>Save</Text>
             </TouchableOpacity>
           </View>
+        </View>
+
+        {/* ── Cross-Device Cloud Sync (Supabase) ──── */}
+        <View style={styles.card}>
+          <View style={styles.cardHeader}>
+            <View style={styles.titleGroup}>
+              <Cloud size={17} color={THEME.primaryGlow} />
+              <Text style={styles.cardTitle}>Cross-Device Sync (Supabase)</Text>
+            </View>
+            <StatusPill
+              label={
+                cloudCfg?.hasCloudSession
+                  ? 'SYNCED'
+                  : cloudCfg?.url && cloudCfg?.anonKey
+                    ? 'CONFIGURED'
+                    : 'LOCAL ONLY'
+              }
+              tone={cloudCfg?.hasCloudSession ? 'success' : cloudCfg?.url ? 'info' : 'muted'}
+            />
+          </View>
+
+          <Text style={styles.accountSubText}>
+            Connect your Supabase project (run supabase/schema.sql first) to sync expenses, @usernames, QR codes, and Trust Scores across devices.
+          </Text>
+
+          <View style={styles.profileFieldGroup}>
+            <Text style={styles.fieldMiniLabel}>SUPABASE PROJECT URL</Text>
+            <TextInput
+              style={styles.keyInput}
+              value={sbUrlDraft}
+              onChangeText={setSbUrlDraft}
+              placeholder="https://your-project.supabase.co"
+              placeholderTextColor={THEME.textMuted}
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+            <Text style={styles.fieldMiniLabel}>SUPABASE ANON KEY</Text>
+            <TextInput
+              style={styles.keyInput}
+              value={sbKeyDraft}
+              onChangeText={setSbKeyDraft}
+              placeholder="eyJhbGciOi..."
+              placeholderTextColor={THEME.textMuted}
+              secureTextEntry
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+          </View>
+
+          <View style={styles.accountActionsRow}>
+            <TouchableOpacity
+              style={[styles.saveKeyBtn, { flex: 1, alignItems: 'center' }]}
+              onPress={handleSaveAndTestSupabase}
+              disabled={syncingCloud}
+            >
+              <Text style={styles.saveKeyBtnText}>
+                {syncingCloud ? 'Checking...' : 'Save & Test Connection'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+
+          {cloudCfg?.url && cloudCfg?.anonKey ? (
+            cloudCfg.hasCloudSession ? (
+              <View style={{ marginTop: 14, gap: 10 }}>
+                <Text style={styles.hint}>
+                  {cloudCfg.lastSyncedAt
+                    ? `Last synced: ${new Date(cloudCfg.lastSyncedAt).toLocaleString()}`
+                    : 'Cloud session active — ready to sync.'}
+                </Text>
+                <View style={styles.accountActionsRow}>
+                  <TouchableOpacity
+                    style={[styles.exportBtn, { flex: 1 }]}
+                    onPress={handleSyncNow}
+                    disabled={syncingCloud}
+                  >
+                    <RefreshCw size={14} color={THEME.mintInk} />
+                    <Text style={styles.exportBtnText}>
+                      {syncingCloud ? 'Syncing...' : 'Sync Now'}
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.signOutBtn}
+                    onPress={async () => {
+                      await signOutCloudAccount();
+                      setCloudCfg(await getSupabaseConfig());
+                    }}
+                  >
+                    <LogOut size={14} color={THEME.danger} />
+                    <Text style={styles.signOutText}>Disconnect</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            ) : (
+              <View style={{ marginTop: 14, gap: 8 }}>
+                <Text style={styles.fieldMiniLabel}>CLOUD ACCOUNT SIGN IN / SIGN UP</Text>
+                <TextInput
+                  style={styles.keyInput}
+                  value={sbEmailDraft}
+                  onChangeText={setSbEmailDraft}
+                  placeholder="Cloud Email"
+                  placeholderTextColor={THEME.textMuted}
+                  keyboardType="email-address"
+                  autoCapitalize="none"
+                />
+                <TextInput
+                  style={styles.keyInput}
+                  value={sbPassDraft}
+                  onChangeText={setSbPassDraft}
+                  placeholder="Cloud Password"
+                  placeholderTextColor={THEME.textMuted}
+                  secureTextEntry
+                  autoCapitalize="none"
+                />
+                <View style={styles.accountActionsRow}>
+                  <TouchableOpacity
+                    style={[styles.saveKeyBtn, { flex: 1, alignItems: 'center' }]}
+                    onPress={() => void handleCloudAuth(false)}
+                    disabled={syncingCloud}
+                  >
+                    <Text style={styles.saveKeyBtnText}>Cloud Sign In</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.switchAccBtn}
+                    onPress={() => void handleCloudAuth(true)}
+                    disabled={syncingCloud}
+                  >
+                    <Text style={styles.switchAccText}>Cloud Sign Up</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            )
+          ) : null}
         </View>
 
         {/* ── Appearance / Theme Mode ──────────────── */}

@@ -31,6 +31,7 @@ import {
 import { useAuth } from '../../src/context/AuthContext';
 import { useTheme, useThemedStyles } from '../../src/context/ThemeContext';
 import { findUserByUsername, type UserAccount } from '../../src/db/authRepo';
+import { fetchRemoteProfileByUsername } from '../../src/services/supabaseSync';
 import {
   getAllFriends,
   incrementFriendReminderCount,
@@ -109,7 +110,26 @@ export default function ProfileScreen() {
       setPhoneDraft(summary?.friend.phone_number ?? '');
       setBioDraft(summary?.friend.bio ?? '');
     } else if (isHandleLookup) {
-      const found = await findUserByUsername(rawId);
+      let found = await findUserByUsername(rawId);
+      if (!found) {
+        const remote = await fetchRemoteProfileByUsername(rawId);
+        if (remote) {
+          found = {
+            id: -1,
+            username: remote.username,
+            display_name: remote.display_name,
+            email: '',
+            phone_number: remote.phone_number,
+            payment_qr_uri: remote.payment_qr_uri,
+            bio: remote.bio,
+            is_public: remote.is_public ? 1 : 0,
+            auth_provider: 'email',
+            google_sub: null,
+            avatar_url: remote.avatar_url,
+            created_at: remote.updated_at,
+          };
+        }
+      }
       setVisitedUser(found);
       setFriendSummary(null);
       if (found) {
