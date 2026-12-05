@@ -21,7 +21,22 @@ alter table public.profiles enable row level security;
 
 create policy "profiles_select_public_or_self"
   on public.profiles for select
+  to authenticated
   using (auth.uid() = id or is_public = true);
+
+create or replace function public.is_username_available(candidate text)
+returns boolean
+language sql
+security definer
+set search_path = public
+as $$
+  select not exists (
+    select 1 from public.profiles
+    where username = lower(trim(candidate))
+  );
+$$;
+
+grant execute on function public.is_username_available(text) to anon, authenticated;
 
 create policy "profiles_insert_self"
   on public.profiles for insert
@@ -111,9 +126,9 @@ create policy "peer_splits_participant_claim"
     and settlement_status = 'pending_confirmation'
   );
 
--- 4. Table privileges for anon & authenticated roles
+-- 4. Table privileges for authenticated role (no anonymous table reads)
 grant usage on schema public to anon, authenticated;
-grant select on public.profiles to anon, authenticated;
-grant insert, update on public.profiles to authenticated;
+revoke all on public.profiles from anon;
+grant select, insert, update on public.profiles to authenticated;
 grant select, insert, update, delete on public.expenses to authenticated;
 grant select, insert, update, delete on public.peer_splits to authenticated;

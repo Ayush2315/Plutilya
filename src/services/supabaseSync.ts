@@ -259,6 +259,19 @@ export async function isRemoteUsernameAvailable(
 
   const token = await getSetting(SUPABASE_TOKEN_KEY);
   try {
+    const rpcResp = await fetch(`${cfg.url}/rest/v1/rpc/is_username_available`, {
+      method: 'POST',
+      headers: {
+        ...buildRestHeaders(cfg.anonKey, token),
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ candidate: clean }),
+    });
+    if (rpcResp.ok) {
+      const avail = (await rpcResp.json()) as boolean;
+      if (typeof avail === 'boolean') return avail;
+    }
+
     const resp = await fetch(
       `${cfg.url}/rest/v1/profiles?username=eq.${encodeURIComponent(clean)}&select=id&limit=1`,
       { headers: buildRestHeaders(cfg.anonKey, token) },

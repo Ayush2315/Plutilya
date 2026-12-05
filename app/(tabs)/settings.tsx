@@ -450,159 +450,55 @@ export default function SettingsScreen() {
               </TouchableOpacity>
             </>
           )}
-
-          <Text style={[styles.fieldMiniLabel, { marginTop: 14 }]}>
-            GOOGLE WEB CLIENT ID (OPTIONAL FOR LIVE OAUTH)
-          </Text>
-          <View style={styles.keyRow}>
-            <TextInput
-              style={styles.keyInput}
-              value={googleIdDraft}
-              onChangeText={setGoogleIdDraft}
-              placeholder="123456-abc.apps.googleusercontent.com"
-              placeholderTextColor={THEME.textMuted}
-              autoCapitalize="none"
-              autoCorrect={false}
-            />
-            <TouchableOpacity
-              style={styles.saveKeyBtn}
-              onPress={handleSaveGoogleClientId}
-            >
-              <Text style={styles.saveKeyBtnText}>Save</Text>
-            </TouchableOpacity>
-          </View>
         </View>
 
-        {/* ── Cross-Device Cloud Sync (Supabase) ──── */}
+        {/* ── Cross-Device Cloud Sync ─────────────── */}
         <View style={styles.card}>
           <View style={styles.cardHeader}>
             <View style={styles.titleGroup}>
               <Cloud size={17} color={THEME.primaryGlow} />
-              <Text style={styles.cardTitle}>Cross-Device Sync (Supabase)</Text>
+              <Text style={styles.cardTitle}>Cloud Sync</Text>
             </View>
             <StatusPill
-              label={
-                cloudCfg?.hasCloudSession
-                  ? 'SYNCED'
-                  : cloudCfg?.url && cloudCfg?.anonKey
-                    ? 'CONFIGURED'
-                    : 'LOCAL ONLY'
-              }
-              tone={cloudCfg?.hasCloudSession ? 'success' : cloudCfg?.url ? 'info' : 'muted'}
+              label={cloudCfg?.hasCloudSession ? 'SYNCED' : 'LOCAL ONLY'}
+              tone={cloudCfg?.hasCloudSession ? 'success' : 'muted'}
             />
           </View>
 
-          <Text style={styles.accountSubText}>
-            Connect your Supabase project (run supabase/schema.sql first) to sync expenses, @usernames, QR codes, and Trust Scores across devices.
-          </Text>
-
-          <View style={styles.profileFieldGroup}>
-            <Text style={styles.fieldMiniLabel}>SUPABASE PROJECT URL</Text>
-            <TextInput
-              style={styles.keyInput}
-              value={sbUrlDraft}
-              onChangeText={setSbUrlDraft}
-              placeholder="https://your-project.supabase.co"
-              placeholderTextColor={THEME.textMuted}
-              autoCapitalize="none"
-              autoCorrect={false}
-            />
-            <Text style={styles.fieldMiniLabel}>SUPABASE ANON KEY</Text>
-            <TextInput
-              style={styles.keyInput}
-              value={sbKeyDraft}
-              onChangeText={setSbKeyDraft}
-              placeholder="eyJhbGciOi..."
-              placeholderTextColor={THEME.textMuted}
-              secureTextEntry
-              autoCapitalize="none"
-              autoCorrect={false}
-            />
-          </View>
-
-          <View style={styles.accountActionsRow}>
-            <TouchableOpacity
-              style={[styles.saveKeyBtn, { flex: 1, alignItems: 'center' }]}
-              onPress={handleSaveAndTestSupabase}
-              disabled={syncingCloud}
-            >
-              <Text style={styles.saveKeyBtnText}>
-                {syncingCloud ? 'Checking...' : 'Save & Test Connection'}
+          {cloudCfg?.hasCloudSession ? (
+            <View style={{ marginTop: 6, gap: 10 }}>
+              <Text style={styles.hint}>
+                {cloudCfg.lastSyncedAt
+                  ? `Auto-sync active · Last synced ${new Date(cloudCfg.lastSyncedAt).toLocaleString()}`
+                  : 'Auto-sync active for your signed-in account.'}
               </Text>
-            </TouchableOpacity>
-          </View>
-
-          {cloudCfg?.url && cloudCfg?.anonKey ? (
-            cloudCfg.hasCloudSession ? (
-              <View style={{ marginTop: 14, gap: 10 }}>
-                <Text style={styles.hint}>
-                  {cloudCfg.lastSyncedAt
-                    ? `Last synced: ${new Date(cloudCfg.lastSyncedAt).toLocaleString()}`
-                    : 'Cloud session active — ready to sync.'}
-                </Text>
-                <View style={styles.accountActionsRow}>
-                  <TouchableOpacity
-                    style={[styles.exportBtn, { flex: 1 }]}
-                    onPress={handleSyncNow}
-                    disabled={syncingCloud}
-                  >
-                    <RefreshCw size={14} color={THEME.mintInk} />
-                    <Text style={styles.exportBtnText}>
-                      {syncingCloud ? 'Syncing...' : 'Sync Now'}
-                    </Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={styles.signOutBtn}
-                    onPress={async () => {
-                      await signOutCloudAccount();
-                      setCloudCfg(await getSupabaseConfig());
-                    }}
-                  >
-                    <LogOut size={14} color={THEME.danger} />
-                    <Text style={styles.signOutText}>Disconnect</Text>
-                  </TouchableOpacity>
-                </View>
+              <View style={styles.accountActionsRow}>
+                <TouchableOpacity
+                  style={[styles.exportBtn, { flex: 1 }]}
+                  onPress={handleSyncNow}
+                  disabled={syncingCloud}
+                >
+                  <RefreshCw size={14} color={THEME.mintInk} />
+                  <Text style={styles.exportBtnText}>
+                    {syncingCloud ? 'Syncing...' : 'Sync Now'}
+                  </Text>
+                </TouchableOpacity>
               </View>
-            ) : (
-              <View style={{ marginTop: 14, gap: 8 }}>
-                <Text style={styles.fieldMiniLabel}>CLOUD ACCOUNT SIGN IN / SIGN UP</Text>
-                <TextInput
-                  style={styles.keyInput}
-                  value={sbEmailDraft}
-                  onChangeText={setSbEmailDraft}
-                  placeholder="Cloud Email"
-                  placeholderTextColor={THEME.textMuted}
-                  keyboardType="email-address"
-                  autoCapitalize="none"
-                />
-                <TextInput
-                  style={styles.keyInput}
-                  value={sbPassDraft}
-                  onChangeText={setSbPassDraft}
-                  placeholder="Cloud Password"
-                  placeholderTextColor={THEME.textMuted}
-                  secureTextEntry
-                  autoCapitalize="none"
-                />
-                <View style={styles.accountActionsRow}>
-                  <TouchableOpacity
-                    style={[styles.saveKeyBtn, { flex: 1, alignItems: 'center' }]}
-                    onPress={() => void handleCloudAuth(false)}
-                    disabled={syncingCloud}
-                  >
-                    <Text style={styles.saveKeyBtnText}>Cloud Sign In</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={styles.switchAccBtn}
-                    onPress={() => void handleCloudAuth(true)}
-                    disabled={syncingCloud}
-                  >
-                    <Text style={styles.switchAccText}>Cloud Sign Up</Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
-            )
-          ) : null}
+            </View>
+          ) : (
+            <View style={{ marginTop: 6, gap: 10 }}>
+              <Text style={styles.accountSubText}>
+                Sign in with Google or Email to back up expenses and sync shared splits with friends.
+              </Text>
+              <TouchableOpacity
+                style={styles.exportBtn}
+                onPress={() => router.push('/auth')}
+              >
+                <Cloud size={15} color={THEME.mintInk} />
+                <Text style={styles.exportBtnText}>Sign In to Enable Sync</Text>
+              </TouchableOpacity>
+            </View>
+          )}
         </View>
 
         {/* ── Appearance / Theme Mode ──────────────── */}
