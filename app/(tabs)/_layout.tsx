@@ -144,6 +144,13 @@ export default function TabsLayout() {
               <Search size={16} color={theme.textPrimary} />
             </TouchableOpacity>
             <TouchableOpacity
+              style={styles.mobileIconBtn}
+              onPress={() => router.push('/profile/me' as `/profile/${string}`)}
+              accessibilityLabel="Open Profile"
+            >
+              <User size={16} color={theme.textPrimary} />
+            </TouchableOpacity>
+            <TouchableOpacity
               style={styles.localPillSm}
               onPress={() =>
                 router.push(user ? ('/profile/me' as `/profile/${string}`) : '/auth')

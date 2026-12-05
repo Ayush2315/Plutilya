@@ -107,7 +107,7 @@ function RootShell() {
         {isSecondaryTabDb() ? (
           <View style={styles.secondaryTabBanner}>
             <Text style={styles.secondaryTabBannerText}>
-              Secondary tab mode (another tab holds primary local DB) — Cloud Sync & UI active
+              Synced tab mode — sharing live database with your open Plutilya tab
             </Text>
           </View>
         ) : null}

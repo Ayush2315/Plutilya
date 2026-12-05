@@ -7,6 +7,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { Platform } from 'react-native';
 import {
   getAuthSessionState,
   GOOGLE_CLIENT_ID_KEY,
@@ -23,7 +24,10 @@ import {
   type UserAccount,
 } from '../db/authRepo';
 import { setSetting } from '../db/settingsRepo';
-import { startGoogleOAuth } from '../services/googleAuth';
+import {
+  fetchSupabaseOAuthUser,
+  startGoogleOAuth,
+} from '../services/googleAuth';
 import {
   getSupabaseConfig,
   isRemoteUsernameAvailable,
@@ -92,21 +96,85 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [isGuest, setIsGuest] = useState(false);
   const [accounts, setAccounts] = useState<UserAccount[]>([]);
   const [googleClientId, setGoogleClientId] = useState<string | null>(null);
+  const [sbUrlCached, setSbUrlCached] = useState<string | null>(null);
+  const [sbKeyCached, setSbKeyCached] = useState<string | null>(null);
+  const [sbGoogleEnabled, setSbGoogleEnabled] = useState<boolean | null>(null);
 
   const refreshAccounts = useCallback(async () => {
-    const [session, all] = await Promise.all([
+    const [session, all, sbCfg] = await Promise.all([
       getAuthSessionState(),
       listAllUsers(),
+      getSupabaseConfig(),
     ]);
     setUser(session.user);
     setIsGuest(session.isGuest);
     setGoogleClientId(session.googleClientId);
+    setSbUrlCached(sbCfg.url);
+    setSbKeyCached(sbCfg.anonKey);
     setAccounts(all);
     setReady(true);
+
+    if (sbCfg.url && sbCfg.anonKey) {
+      fetch(`${sbCfg.url}/auth/v1/settings`, {
+        headers: { apikey: sbCfg.anonKey },
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((json: { external?: { google?: boolean } } | null) => {
+          if (json && typeof json.external?.google === 'boolean') {
+            setSbGoogleEnabled(json.external.google);
+          }
+        })
+        .catch(() => {});
+    }
   }, []);
 
   useEffect(() => {
-    void refreshAccounts();
+    // Handle OAuth / email-confirm redirect hash (#access_token=...) on Web
+    const bootstrap = async () => {
+      if (
+        Platform.OS === 'web' &&
+        typeof window !== 'undefined' &&
+        window.location.hash.includes('access_token=')
+      ) {
+        const hashParams = new URLSearchParams(window.location.hash.slice(1));
+        const accessToken = hashParams.get('access_token');
+        const sbCfg = await getSupabaseConfig();
+        if (accessToken && sbCfg.url && sbCfg.anonKey) {
+          try {
+            const prof = await fetchSupabaseOAuthUser(
+              sbCfg.url,
+              sbCfg.anonKey,
+              accessToken,
+            );
+            if (prof.supabaseUserId) {
+              await saveCloudTokens(accessToken, prof.supabaseUserId);
+            }
+            const upserted = await upsertGoogleUser({
+              email: prof.email,
+              googleSub: prof.googleSub,
+              displayName: prof.displayName,
+              avatarUrl: prof.avatarUrl,
+            });
+            if (prof.supabaseUserId) {
+              await pushProfileChangesToCloud({
+                ...upserted.user,
+                cloud_user_id: prof.supabaseUserId,
+              }).catch(() => {});
+            }
+          } catch {
+            // Fall through cleanly
+          } finally {
+            window.history.replaceState(
+              null,
+              '',
+              window.location.pathname + window.location.search,
+            );
+          }
+        }
+      }
+      await refreshAccounts();
+    };
+    void bootstrap();
   }, [refreshAccounts]);
 
   const checkUsernameAvailable = useCallback(
@@ -244,16 +312,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const signInWithGoogleOAuth = useCallback(async () => {
-    const sbCfg = await getSupabaseConfig();
+    // IMPORTANT: Call startGoogleOAuth synchronously BEFORE any await so browsers
+    // preserve the click user-gesture and do not block the Google OAuth popup.
     const res = await startGoogleOAuth({
       googleClientId,
-      supabaseUrl: sbCfg.url,
-      supabaseAnonKey: sbCfg.anonKey,
+      supabaseUrl: sbUrlCached,
+      supabaseAnonKey: sbKeyCached,
+      supabaseGoogleEnabled: sbGoogleEnabled,
     });
     if (res.status === 'needs_config') {
       return { status: 'needs_config' as const, reason: res.reason };
     }
-    if (res.status === 'cancelled') {
+    if (res.status === 'cancelled' || res.status === 'redirecting') {
       return { status: 'cancelled' as const };
     }
     if (res.status === 'error') {
@@ -287,7 +357,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       user: upserted.user,
       isNewUser: upserted.isNewUser,
     };
-  }, [googleClientId, refreshAccounts]);
+  }, [googleClientId, refreshAccounts, sbGoogleEnabled, sbKeyCached, sbUrlCached]);
 
   const continueAsGuest = useCallback(async () => {
     await setGuestMode(true);

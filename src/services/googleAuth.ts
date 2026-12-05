@@ -12,19 +12,65 @@ export interface GoogleProfilePayload {
 export type GoogleOAuthResult =
   | { status: 'success'; profile: GoogleProfilePayload }
   | { status: 'needs_config'; reason?: string }
+  | { status: 'redirecting' }
   | { status: 'cancelled' }
   | { status: 'error'; message: string };
 
+/** Exchange a Supabase OAuth access_token for the verified user profile. */
+export async function fetchSupabaseOAuthUser(
+  sbUrl: string,
+  sbKey: string,
+  accessToken: string,
+): Promise<GoogleProfilePayload> {
+  const userResp = await fetch(`${sbUrl}/auth/v1/user`, {
+    headers: {
+      apikey: sbKey,
+      Authorization: `Bearer ${accessToken}`,
+    },
+  });
+  if (!userResp.ok) {
+    throw new Error(`Failed to verify Google session with Supabase (${userResp.status}).`);
+  }
+  const userData = (await userResp.json()) as {
+    id?: string;
+    email?: string;
+    user_metadata?: {
+      full_name?: string;
+      name?: string;
+      avatar_url?: string;
+      picture?: string;
+      sub?: string;
+    };
+  };
+  if (!userData.email || !userData.id) {
+    throw new Error('Supabase did not return a verified Google user.');
+  }
+  return {
+    email: userData.email,
+    googleSub: userData.user_metadata?.sub ?? userData.id,
+    displayName:
+      userData.user_metadata?.full_name ||
+      userData.user_metadata?.name ||
+      userData.email.split('@')[0],
+    avatarUrl:
+      userData.user_metadata?.avatar_url ||
+      userData.user_metadata?.picture ||
+      null,
+    supabaseAccessToken: accessToken,
+    supabaseUserId: userData.id,
+  };
+}
+
 /**
- * Starts real Google OAuth 2.0 on Web via either:
- * 1) Direct Google Web Client ID (`accounts.google.com/o/oauth2/v2/auth`), OR
- * 2) Supabase Auth Google provider (`/auth/v1/authorize?provider=google`).
- * Never uses fake or passwordless mock profiles.
+ * Starts real Google OAuth 2.0 on Web synchronously inside the click gesture
+ * (no awaits before window.open so browsers never block the popup).
+ * Falls back to same-tab redirect if a popup blocker still blocks popups.
  */
-export async function startGoogleOAuth(options: {
+export function startGoogleOAuth(options: {
   googleClientId?: string | null;
   supabaseUrl?: string | null;
   supabaseAnonKey?: string | null;
+  supabaseGoogleEnabled?: boolean | null;
 }): Promise<GoogleOAuthResult> {
   const clientId =
     (options.googleClientId ?? '').trim() ||
@@ -33,11 +79,11 @@ export async function startGoogleOAuth(options: {
   const sbKey = (options.supabaseAnonKey ?? '').trim();
 
   if (Platform.OS !== 'web' || typeof window === 'undefined') {
-    return {
+    return Promise.resolve({
       status: 'error',
       message:
-        'Google OAuth popup is currently supported on Web. Configure deep-link redirect for native builds.',
-    };
+        'Google OAuth is currently supported on Web. Configure deep-link redirect for native builds.',
+    });
   }
 
   const redirectUri = window.location.origin;
@@ -57,7 +103,7 @@ export async function startGoogleOAuth(options: {
         state,
       }).toString();
 
-    return runPopupOAuth(authUrl, redirectUri, async (accessToken) => {
+    return runPopupOrRedirect(authUrl, redirectUri, async (accessToken) => {
       const resp = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
         headers: { Authorization: `Bearer ${accessToken}` },
       });
@@ -82,24 +128,12 @@ export async function startGoogleOAuth(options: {
 
   // Path B: Supabase Auth Google Provider
   if (sbUrl && sbKey) {
-    try {
-      const settingsResp = await fetch(`${sbUrl}/auth/v1/settings`, {
-        headers: { apikey: sbKey },
+    if (options.supabaseGoogleEnabled === false) {
+      return Promise.resolve({
+        status: 'needs_config',
+        reason:
+          'Google Sign-In is disabled in your Supabase Auth settings. Enable Google in Supabase (Authentication -> Providers -> Google) or enter a Google Web Client ID.',
       });
-      if (settingsResp.ok) {
-        const settingsJson = (await settingsResp.json()) as {
-          external?: { google?: boolean };
-        };
-        if (settingsJson.external?.google === false) {
-          return {
-            status: 'needs_config',
-            reason:
-              'Google Sign-In is disabled in your Supabase Auth settings. Enable Google in Supabase (Authentication -> Providers -> Google) or enter a Google Web Client ID.',
-          };
-        }
-      }
-    } catch {
-      // Proceed to attempt OAuth or catch cleanly
     }
 
     const authorizeUrl =
@@ -109,56 +143,18 @@ export async function startGoogleOAuth(options: {
         redirect_to: redirectUri,
       }).toString();
 
-    return runPopupOAuth(authorizeUrl, redirectUri, async (accessToken) => {
-      const userResp = await fetch(`${sbUrl}/auth/v1/user`, {
-        headers: {
-          apikey: sbKey,
-          Authorization: `Bearer ${accessToken}`,
-        },
-      });
-      if (!userResp.ok) {
-        throw new Error(
-          `Failed to verify Google session with Supabase (${userResp.status}).`,
-        );
-      }
-      const userData = (await userResp.json()) as {
-        id?: string;
-        email?: string;
-        user_metadata?: {
-          full_name?: string;
-          name?: string;
-          avatar_url?: string;
-          picture?: string;
-          sub?: string;
-        };
-      };
-      if (!userData.email || !userData.id) {
-        throw new Error('Supabase did not return a verified Google user.');
-      }
-      return {
-        email: userData.email,
-        googleSub: userData.user_metadata?.sub ?? userData.id,
-        displayName:
-          userData.user_metadata?.full_name ||
-          userData.user_metadata?.name ||
-          userData.email.split('@')[0],
-        avatarUrl:
-          userData.user_metadata?.avatar_url ||
-          userData.user_metadata?.picture ||
-          null,
-        supabaseAccessToken: accessToken,
-        supabaseUserId: userData.id,
-      };
-    });
+    return runPopupOrRedirect(authorizeUrl, redirectUri, (accessToken) =>
+      fetchSupabaseOAuthUser(sbUrl, sbKey, accessToken),
+    );
   }
 
-  return {
+  return Promise.resolve({
     status: 'needs_config',
     reason: 'Configure a Google Web Client ID or enable Google provider in Supabase Auth.',
-  };
+  });
 }
 
-function runPopupOAuth(
+function runPopupOrRedirect(
   authUrl: string,
   redirectUri: string,
   fetchProfile: (accessToken: string) => Promise<GoogleProfilePayload>,
@@ -168,6 +164,7 @@ function runPopupOAuth(
   const left = Math.max(0, window.screenX + (window.outerWidth - width) / 2);
   const top = Math.max(0, window.screenY + (window.outerHeight - height) / 2);
 
+  // MUST run synchronously before any await so Chrome preserves user-gesture activation
   const popup = window.open(
     authUrl,
     'plutilya_google_oauth',
@@ -175,10 +172,9 @@ function runPopupOAuth(
   );
 
   if (!popup) {
-    return Promise.resolve({
-      status: 'error',
-      message: 'Popup was blocked by the browser. Allow popups and try again.',
-    });
+    // Clean fallback for browsers/extensions blocking popups: same-tab OAuth redirect
+    window.location.assign(authUrl);
+    return Promise.resolve({ status: 'redirecting' });
   }
 
   return new Promise<GoogleOAuthResult>((resolve) => {

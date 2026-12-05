@@ -2,11 +2,38 @@ import { Platform } from 'react-native';
 import * as SQLite from 'expo-sqlite';
 
 const PRIMARY_DB_NAME = 'plutilya.db';
+const RPC_CHANNEL = 'plutilya_db_rpc_v1';
+
+type RpcMethod = 'execAsync' | 'runAsync' | 'getAllAsync' | 'getFirstAsync';
+
+interface RpcRequest {
+  kind: 'rpc_req';
+  reqId: string;
+  method: RpcMethod;
+  sql: string;
+  args: unknown[];
+}
+
+interface RpcResponse {
+  kind: 'rpc_res';
+  reqId: string;
+  ok: boolean;
+  data?: unknown;
+  error?: string;
+}
+
+type ChannelMsg =
+  | RpcRequest
+  | RpcResponse
+  | { kind: 'ping'; reqId: string }
+  | { kind: 'pong'; reqId: string }
+  | { kind: 'primary_released' };
 
 let _dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
 let _resolvedDb: SQLite.SQLiteDatabase | null = null;
 let _isSecondaryTab = false;
 let _unloadHooked = false;
+let _hostChannel: BroadcastChannel | null = null;
 
 export function isSecondaryTabDb(): boolean {
   return _isSecondaryTab;
@@ -25,30 +52,243 @@ function hookWebUnloadRelease(): void {
   if (_unloadHooked || Platform.OS !== 'web' || typeof window === 'undefined') return;
   _unloadHooked = true;
   const release = () => {
-    if (_resolvedDb) {
+    if (_resolvedDb && !_isSecondaryTab) {
       const db = _resolvedDb;
       _resolvedDb = null;
       _dbPromise = null;
       void db.closeAsync().catch(() => {});
+      _hostChannel?.postMessage({ kind: 'primary_released' } satisfies ChannelMsg);
     }
+    try {
+      _hostChannel?.close();
+    } catch {
+      // ignore
+    }
+    _hostChannel = null;
   };
   window.addEventListener('pagehide', release);
   window.addEventListener('beforeunload', release);
 }
 
+function startPrimaryRpcHost(db: SQLite.SQLiteDatabase): void {
+  if (Platform.OS !== 'web' || typeof BroadcastChannel === 'undefined') return;
+  if (_hostChannel) return;
+
+  const ch = new BroadcastChannel(RPC_CHANNEL);
+  _hostChannel = ch;
+
+  ch.onmessage = async (event: MessageEvent<ChannelMsg>) => {
+    const msg = event.data;
+    if (!msg) return;
+
+    if (msg.kind === 'ping') {
+      ch.postMessage({ kind: 'pong', reqId: msg.reqId } satisfies ChannelMsg);
+      return;
+    }
+
+    if (msg.kind === 'rpc_req') {
+      try {
+        const activeDb = _resolvedDb ?? db;
+        let data: unknown;
+        if (msg.method === 'execAsync') {
+          await activeDb.execAsync(msg.sql);
+          data = null;
+        } else if (msg.method === 'runAsync') {
+          const res = await (activeDb.runAsync as (...a: unknown[]) => Promise<{ lastInsertRowId: number; changes: number }>)(
+            msg.sql,
+            ...msg.args,
+          );
+          data = {
+            lastInsertRowId: Number(res?.lastInsertRowId ?? 0),
+            changes: Number(res?.changes ?? 0),
+          };
+        } else if (msg.method === 'getAllAsync') {
+          data = await (activeDb.getAllAsync as (...a: unknown[]) => Promise<unknown[]>)(
+            msg.sql,
+            ...msg.args,
+          );
+        } else if (msg.method === 'getFirstAsync') {
+          data = await (activeDb.getFirstAsync as (...a: unknown[]) => Promise<unknown>)(
+            msg.sql,
+            ...msg.args,
+          );
+        }
+        ch.postMessage({
+          kind: 'rpc_res',
+          reqId: msg.reqId,
+          ok: true,
+          data,
+        } satisfies ChannelMsg);
+      } catch (err) {
+        ch.postMessage({
+          kind: 'rpc_res',
+          reqId: msg.reqId,
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        } satisfies ChannelMsg);
+      }
+    }
+  };
+}
+
+function createSecondaryTabProxy(): SQLite.SQLiteDatabase {
+  const ch = new BroadcastChannel(RPC_CHANNEL);
+  const pending = new Map<
+    string,
+    { resolve: (val: unknown) => void; reject: (err: Error) => void }
+  >();
+  let promotedDb: SQLite.SQLiteDatabase | null = null;
+  let promoting: Promise<SQLite.SQLiteDatabase> | null = null;
+
+  const tryPromoteToPrimary = async (): Promise<SQLite.SQLiteDatabase> => {
+    if (promotedDb) return promotedDb;
+    if (!promoting) {
+      promoting = (async () => {
+        const delays = [150, 300, 500, 800];
+        let lastErr: unknown = null;
+        for (const delay of delays) {
+          await new Promise((r) => setTimeout(r, delay));
+          try {
+            const realDb = await openAndProbe(PRIMARY_DB_NAME);
+            promotedDb = realDb;
+            _resolvedDb = realDb;
+            _isSecondaryTab = false;
+            startPrimaryRpcHost(realDb);
+            return realDb;
+          } catch (err) {
+            lastErr = err;
+            if (!isOpfsLockError(err)) throw err;
+          }
+        }
+        throw lastErr instanceof Error ? lastErr : new Error('Failed to promote secondary tab DB');
+      })().catch((err) => {
+        promoting = null;
+        throw err;
+      });
+    }
+    return promoting;
+  };
+
+  ch.onmessage = (event: MessageEvent<ChannelMsg>) => {
+    const msg = event.data;
+    if (!msg) return;
+    if (msg.kind === 'primary_released') {
+      void tryPromoteToPrimary().catch(() => {});
+      return;
+    }
+    if (msg.kind === 'rpc_res') {
+      const entry = pending.get(msg.reqId);
+      if (!entry) return;
+      pending.delete(msg.reqId);
+      if (msg.ok) entry.resolve(msg.data);
+      else entry.reject(new Error(msg.error || 'Remote SQLite RPC failed.'));
+    }
+  };
+
+  const callRpc = async (method: RpcMethod, sql: string, args: unknown[]): Promise<unknown> => {
+    if (promotedDb) {
+      return (promotedDb[method] as (...a: unknown[]) => Promise<unknown>)(sql, ...args);
+    }
+    const reqId = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 9)}`;
+    try {
+      return await new Promise<unknown>((resolve, reject) => {
+        const timeout = setTimeout(() => {
+          pending.delete(reqId);
+          reject(new Error('RPC_TIMEOUT'));
+        }, 1800);
+
+        pending.set(reqId, {
+          resolve: (val) => {
+            clearTimeout(timeout);
+            resolve(val);
+          },
+          reject: (err) => {
+            clearTimeout(timeout);
+            reject(err);
+          },
+        });
+
+        ch.postMessage({
+          kind: 'rpc_req',
+          reqId,
+          method,
+          sql,
+          args,
+        } satisfies ChannelMsg);
+      });
+    } catch (err) {
+      if (err instanceof Error && err.message === 'RPC_TIMEOUT') {
+        const realDb = await tryPromoteToPrimary();
+        return (realDb[method] as (...a: unknown[]) => Promise<unknown>)(sql, ...args);
+      }
+      throw err;
+    }
+  };
+
+  return {
+    execAsync: async (sql: string) => {
+      await callRpc('execAsync', sql, []);
+    },
+    runAsync: async (sql: string, ...args: unknown[]) => {
+      return (await callRpc('runAsync', sql, args)) as SQLite.SQLiteRunResult;
+    },
+    getAllAsync: async <T = unknown>(sql: string, ...args: unknown[]) => {
+      return (await callRpc('getAllAsync', sql, args)) as T[];
+    },
+    getFirstAsync: async <T = unknown>(sql: string, ...args: unknown[]) => {
+      return (await callRpc('getFirstAsync', sql, args)) as T | null;
+    },
+    closeAsync: async () => {
+      try {
+        ch.close();
+      } catch {
+        // ignore
+      }
+    },
+  } as unknown as SQLite.SQLiteDatabase;
+}
+
+async function pingPrimaryHost(timeoutMs = 300): Promise<boolean> {
+  if (typeof BroadcastChannel === 'undefined') return false;
+  return new Promise<boolean>((resolve) => {
+    const ch = new BroadcastChannel(RPC_CHANNEL);
+    const reqId = `ping_${Math.random().toString(36).slice(2, 8)}`;
+    const timer = setTimeout(() => {
+      try {
+        ch.close();
+      } catch {
+        // ignore
+      }
+      resolve(false);
+    }, timeoutMs);
+
+    ch.onmessage = (event: MessageEvent<ChannelMsg>) => {
+      if (event.data?.kind === 'pong' && event.data.reqId === reqId) {
+        clearTimeout(timer);
+        try {
+          ch.close();
+        } catch {
+          // ignore
+        }
+        resolve(true);
+      }
+    };
+    ch.postMessage({ kind: 'ping', reqId } satisfies ChannelMsg);
+  });
+}
+
 async function openAndProbe(dbName: string): Promise<SQLite.SQLiteDatabase> {
   const db = await SQLite.openDatabaseAsync(dbName);
-  // Trigger actual OPFS SyncAccessHandle acquisition immediately so any multi-tab
-  // lock error is caught right here instead of later in schema.ts or repos.
+  // Trigger OPFS SyncAccessHandle acquisition immediately so multi-tab locks surface here.
   await db.execAsync('SELECT 1;');
   return db;
 }
 
 /**
- * Opens the shared Plutilya SQLite database (cached per tab/process).
- * On Web, if another open tab holds the OPFS SyncAccessHandle lock on `plutilya.db`,
- * retries briefly (for refresh/popup races) and then falls back to an isolated
- * secondary-tab DB so the tab never crashes with `DB Error: createSyncAccessHandle`.
+ * Opens the shared Plutilya SQLite database.
+ * - Tab 1 acquires `plutilya.db` directly via OPFS and hosts a BroadcastChannel RPC bridge.
+ * - Any concurrent / duplicate Tab 2+ detects the OPFS lock and connects seamlessly to
+ *   Tab 1's live `plutilya.db` via BroadcastChannel RPC (auto-promoting to primary if Tab 1 closes).
  */
 export function openPlutilyaDb(): Promise<SQLite.SQLiteDatabase> {
   if (_dbPromise) return _dbPromise;
@@ -60,6 +300,7 @@ export function openPlutilyaDb(): Promise<SQLite.SQLiteDatabase> {
       const db = await openAndProbe(PRIMARY_DB_NAME);
       _resolvedDb = db;
       _isSecondaryTab = false;
+      startPrimaryRpcHost(db);
       return db;
     } catch (err) {
       if (Platform.OS !== 'web' || !isOpfsLockError(err)) {
@@ -67,24 +308,38 @@ export function openPlutilyaDb(): Promise<SQLite.SQLiteDatabase> {
         throw err;
       }
 
-      // Brief retry in case the previous tab/refresh is still releasing OPFS
-      await new Promise((r) => setTimeout(r, 280));
+      // Check if an active Primary Tab is hosting the RPC bridge
+      const hasPrimary = await pingPrimaryHost(300);
+      if (hasPrimary) {
+        const proxy = createSecondaryTabProxy();
+        _resolvedDb = proxy;
+        _isSecondaryTab = true;
+        return proxy;
+      }
+
+      // Previous tab might be mid-refresh releasing OPFS; retry opening primary directly
+      await new Promise((r) => setTimeout(r, 400));
       try {
         const dbRetry = await openAndProbe(PRIMARY_DB_NAME);
         _resolvedDb = dbRetry;
         _isSecondaryTab = false;
+        startPrimaryRpcHost(dbRetry);
         return dbRetry;
       } catch (retryErr) {
         if (!isOpfsLockError(retryErr)) {
           _dbPromise = null;
           throw retryErr;
         }
-        // Genuine concurrent tab: open an isolated tab DB so UI & Cloud Sync still work
-        const tabDbName = `plutilya_tab_${Date.now().toString(36)}.db`;
-        const fallbackDb = await openAndProbe(tabDbName);
-        _resolvedDb = fallbackDb;
-        _isSecondaryTab = true;
-        return fallbackDb;
+        // Final check in case a sibling tab won the race
+        const hasPrimaryNow = await pingPrimaryHost(500);
+        if (hasPrimaryNow) {
+          const proxy = createSecondaryTabProxy();
+          _resolvedDb = proxy;
+          _isSecondaryTab = true;
+          return proxy;
+        }
+        _dbPromise = null;
+        throw retryErr;
       }
     }
   })();
