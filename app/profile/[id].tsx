@@ -41,7 +41,7 @@ import {
   getMyTrustReport,
   type FriendProfileSummary,
 } from '../../src/db/splitsRepo';
-import type { TrustReport } from '../../src/services/trustScore';
+import { trustTierFromScore, type TrustReport } from '../../src/services/trustScore';
 import type { Friend } from '../../src/types/models';
 import { formatINR, MONO_FONT, TABULAR_NUMS, type AppTheme } from '../../src/theme/theme';
 import { showNotice } from '../../src/utils/dialogs';
@@ -81,6 +81,7 @@ export default function ProfileScreen() {
   const { user, accounts, updateProfile } = useAuth();
 
   const [myTrust, setMyTrust] = useState<TrustReport | null>(null);
+  const [remoteTrust, setRemoteTrust] = useState<TrustReport | null>(null);
   const [friendSummary, setFriendSummary] = useState<FriendProfileSummary | null>(null);
   const [visitedUser, setVisitedUser] = useState<UserAccount | null>(null);
   const [allFriends, setAllFriends] = useState<Friend[]>([]);
@@ -97,6 +98,7 @@ export default function ProfileScreen() {
         getAllFriends(),
       ]);
       setMyTrust(report);
+      setRemoteTrust(null);
       setAllFriends(flist);
       setFriendSummary(null);
       setVisitedUser(null);
@@ -106,14 +108,23 @@ export default function ProfileScreen() {
     } else if (numericFriendId > 0) {
       const summary = await getFriendProfileSummary(numericFriendId);
       setFriendSummary(summary);
+      setRemoteTrust(null);
       setVisitedUser(null);
       setPhoneDraft(summary?.friend.phone_number ?? '');
       setBioDraft(summary?.friend.bio ?? '');
     } else if (isHandleLookup) {
       let found = await findUserByUsername(rawId);
+      let loadedRemoteTrust: TrustReport | null = null;
       if (!found) {
         const remote = await fetchRemoteProfileByUsername(rawId);
         if (remote) {
+          const tier = trustTierFromScore(remote.trust_score, remote.trust_score > 0);
+          loadedRemoteTrust = {
+            score: remote.trust_score,
+            hasRecord: remote.trust_score > 0,
+            ...tier,
+            factors: [],
+          };
           found = {
             id: -1,
             username: remote.username,
@@ -123,6 +134,8 @@ export default function ProfileScreen() {
             payment_qr_uri: remote.payment_qr_uri,
             bio: remote.bio,
             is_public: remote.is_public ? 1 : 0,
+            email_verified: 1,
+            cloud_user_id: remote.id,
             auth_provider: 'email',
             google_sub: null,
             avatar_url: remote.avatar_url,
@@ -131,6 +144,7 @@ export default function ProfileScreen() {
         }
       }
       setVisitedUser(found);
+      setRemoteTrust(loadedRemoteTrust);
       setFriendSummary(null);
       if (found) {
         setPhoneDraft(found.phone_number ?? '');
@@ -193,7 +207,9 @@ export default function ProfileScreen() {
       ? visitedUser.payment_qr_uri ?? null
       : friendSummary?.friend.payment_qr_uri ?? null;
 
-  const report = isSelfView ? myTrust : friendSummary?.trustReport ?? null;
+  const report = isSelfView
+    ? myTrust
+    : friendSummary?.trustReport ?? remoteTrust ?? null;
   const readBioText = visitedUser?.bio || friendSummary?.friend.bio || 'No bio added.';
   const readPhoneText =
     visitedUser?.phone_number || friendSummary?.friend.phone_number || 'Not shared';
@@ -205,7 +221,9 @@ export default function ProfileScreen() {
         ? THEME.yellow
         : report?.tone === 'warning'
           ? THEME.warning
-          : THEME.danger;
+          : report?.tone === 'danger'
+            ? THEME.danger
+            : THEME.textMuted;
 
   async function handleUploadAvatar() {
     if (!canEditProfile) return;
@@ -575,25 +593,28 @@ export default function ProfileScreen() {
               </View>
             ) : null}
 
-            {/* Trust Credit Report (shown if own profile or Public) */}
+            {/* Plutilya Trust Index (0–100, starts at 0 / No Record) */}
             {report && canSeePublicDetails ? (
               <View style={styles.card}>
                 <View style={styles.cardHead}>
                   <View style={styles.headTitleRow}>
                     <ShieldCheck size={17} color={toneColor} />
-                    <Text style={styles.cardTitle}>Trust Credit Report</Text>
+                    <Text style={styles.cardTitle}>Plutilya Trust Index</Text>
                   </View>
                   <View style={[styles.gradePill, { borderColor: toneColor }]}>
                     <Text style={[styles.gradeText, { color: toneColor }]}>
-                      GRADE {report.grade}
+                      {report.hasRecord ? `TIER ${report.grade}` : 'NO RECORD'}
                     </Text>
                   </View>
                 </View>
 
                 <View style={styles.scoreHero}>
-                  <Text style={[styles.scoreBig, { color: toneColor }]}>
-                    {report.score}
-                  </Text>
+                  <View style={{ alignItems: 'center' }}>
+                    <Text style={[styles.scoreBig, { color: toneColor }]}>
+                      {report.score}
+                    </Text>
+                    <Text style={styles.scoreOutOf}>/ 100</Text>
+                  </View>
                   <View style={{ flex: 1 }}>
                     <Text style={styles.scoreLabel}>{report.label}</Text>
                     <Text style={styles.scoreSummary}>{report.summary}</Text>
@@ -605,7 +626,7 @@ export default function ProfileScreen() {
                     style={[
                       styles.meterFill,
                       {
-                        width: `${Math.max(5, Math.min(100, ((report.score - 300) / 600) * 100))}%`,
+                        width: `${report.hasRecord ? Math.max(4, Math.min(100, report.score)) : 0}%`,
                         backgroundColor: toneColor,
                       },
                     ]}
@@ -875,6 +896,13 @@ const createStyles = (THEME: AppTheme) =>
       borderColor: THEME.border,
     },
     scoreBig: { ...TABULAR_NUMS, fontSize: 38, fontWeight: '900' },
+    scoreOutOf: {
+      fontFamily: MONO_FONT,
+      color: THEME.textMuted,
+      fontSize: 10,
+      fontWeight: '800',
+      marginTop: -2,
+    },
     scoreLabel: { color: THEME.textPrimary, fontSize: 15, fontWeight: '800' },
     scoreSummary: { color: THEME.textSecondary, fontSize: 12, lineHeight: 17, marginTop: 3 },
     meterTrack: {

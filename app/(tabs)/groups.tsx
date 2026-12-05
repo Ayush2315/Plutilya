@@ -49,6 +49,7 @@ import {
 import { recordAppCheckinAndEvaluate } from '../../src/services/achievementsEngine';
 import { useViceFeedback } from '../../src/context/ViceFeedbackContext';
 import { confirmAction, showNotice } from '../../src/utils/dialogs';
+import { sanitizePhoneNumber, sanitizeText } from '../../src/utils/authValidation';
 import { shareText } from '../../src/utils/shareText';
 import type { Friend } from '../../src/types/models';
 import { useTheme, useThemedStyles } from '../../src/context/ThemeContext';
@@ -148,11 +149,13 @@ export default function GroupsScreen() {
   );
 
   async function handleAddFriend() {
-    if (!friendName.trim()) {
+    const cleanName = sanitizeText(friendName, 40);
+    if (!cleanName) {
       showNotice('Required', 'Enter a friend name.');
       return;
     }
-    await addFriend(friendName.trim(), friendPhone.trim() || undefined);
+    const cleanPhone = sanitizePhoneNumber(friendPhone);
+    await addFriend(cleanName, cleanPhone || undefined);
     setFriendName('');
     setFriendPhone('');
     setShowFriendModal(false);
@@ -418,11 +421,24 @@ export default function GroupsScreen() {
                           <View style={styles.cardBody}>
                             <Text style={styles.cardTitle}>{item.name}</Text>
                             <Text style={styles.cardSub}>
-                              {stats.net_balance > 0.005
-                                ? `Owes you ${formatINR(stats.net_balance)}`
-                                : stats.net_balance < -0.005
-                                  ? `You owe ${formatINR(Math.abs(stats.net_balance))}`
-                                  : item.phone_number || 'Tap for status'}
+                              {(() => {
+                                const immNet =
+                                  (stats.immutable_owed_to_me ?? 0) -
+                                  (stats.immutable_i_owe ?? 0);
+                                if (stats.net_balance > 0.005) {
+                                  return `Owes you ${formatINR(stats.net_balance)}${immNet !== 0 ? ` + immutable` : ''}`;
+                                }
+                                if (stats.net_balance < -0.005) {
+                                  return `You owe ${formatINR(Math.abs(stats.net_balance))}${immNet !== 0 ? ` + immutable` : ''}`;
+                                }
+                                if ((stats.immutable_owed_to_me ?? 0) > 0.005) {
+                                  return `Owes you ${formatINR(stats.immutable_owed_to_me ?? 0)} (Immutable)`;
+                                }
+                                if ((stats.immutable_i_owe ?? 0) > 0.005) {
+                                  return `You owe ${formatINR(stats.immutable_i_owe ?? 0)} (Immutable)`;
+                                }
+                                return item.phone_number || 'Tap for status';
+                              })()}
                             </Text>
                           </View>
                           <View

@@ -30,12 +30,8 @@ import {
 } from 'lucide-react-native';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme, useThemedStyles } from '../../context/ThemeContext';
-import { isUsernameAvailable } from '../../db/authRepo';
 import type { AppTheme } from '../../theme/theme';
-import {
-  deriveUsernameSuggestion,
-  validateUsername,
-} from '../../utils/authValidation';
+import { validateUsername } from '../../utils/authValidation';
 
 function GoogleLogo({ size = 18 }: { size?: number }) {
   return (
@@ -61,9 +57,7 @@ function GoogleLogo({ size = 18 }: { size?: number }) {
 }
 
 interface AuthGateViewProps {
-  /** Optional callback when user finishes or dismisses from `/auth` route. */
   onDone?: () => void;
-  /** True when opened manually from Settings/Header while already in app. */
   allowBack?: boolean;
 }
 
@@ -74,12 +68,12 @@ export function AuthGateView({ onDone, allowBack = false }: AuthGateViewProps) {
     user,
     accounts,
     googleClientId,
+    checkUsernameAvailable,
     signUpWithEmail,
     signInWithEmail,
+    resendConfirmation,
     signInWithGoogleOAuth,
-    signInWithGoogleProfile,
     continueAsGuest,
-    switchAccount,
     updateProfile,
     saveGoogleClientId,
   } = useAuth();
@@ -87,6 +81,7 @@ export function AuthGateView({ onDone, allowBack = false }: AuthGateViewProps) {
   const [mode, setMode] = useState<'signup' | 'signin'>('signup');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [showPass, setShowPass] = useState(false);
   const [username, setUsername] = useState('');
   const [displayName, setDisplayName] = useState('');
@@ -98,12 +93,14 @@ export function AuthGateView({ onDone, allowBack = false }: AuthGateViewProps) {
   const [usernameMsg, setUsernameMsg] = useState('');
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [infoMsg, setInfoMsg] = useState<string | null>(null);
 
-  // Google Quick-Connect / OAuth setup sheet state
-  const [googleSheetOpen, setGoogleSheetOpen] = useState(false);
-  const [gEmail, setGEmail] = useState('');
-  const [gName, setGName] = useState('');
-  const [gUsername, setGUsername] = useState('');
+  // Email verification pending view
+  const [pendingConfirmEmail, setPendingConfirmEmail] = useState<string | null>(null);
+
+  // Real Google OAuth config sheet (only shown if neither Google Client ID nor Supabase Google provider is configured)
+  const [googleConfigOpen, setGoogleConfigOpen] = useState(false);
+  const [googleConfigReason, setGoogleConfigReason] = useState<string | null>(null);
   const [gClientIdDraft, setGClientIdDraft] = useState(googleClientId ?? '');
 
   // Post-OAuth username claim step for new Google accounts
@@ -126,47 +123,64 @@ export function AuthGateView({ onDone, allowBack = false }: AuthGateViewProps) {
       setUsernameMsg('');
       return;
     }
-    const check = validateUsername(raw);
-    if (!check.valid) {
+    const localSyntax = validateUsername(raw);
+    if (!localSyntax.valid) {
       setUsernameStatus('invalid');
-      setUsernameMsg(check.error ?? 'Invalid username');
+      setUsernameMsg(localSyntax.error ?? 'Invalid username');
       return;
     }
     let cancelled = false;
-    void isUsernameAvailable(check.normalized).then((avail) => {
-      if (cancelled) return;
-      if (avail) {
-        setUsernameStatus('available');
-        setUsernameMsg(`@${check.normalized} is available`);
-      } else {
-        setUsernameStatus('taken');
-        setUsernameMsg(`@${check.normalized} is already taken`);
-      }
-    });
+    const timer = setTimeout(() => {
+      void checkUsernameAvailable(raw).then((res) => {
+        if (cancelled) return;
+        setUsernameStatus(res.available ? 'available' : 'taken');
+        setUsernameMsg(res.message);
+      });
+    }, 220);
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
-  }, [username, mode]);
+  }, [username, mode, checkUsernameAvailable]);
 
   const handleEmailSubmit = async () => {
     setErrorMsg(null);
+    setInfoMsg(null);
     setBusy(true);
     try {
       if (mode === 'signup') {
-        await signUpWithEmail({
+        const res = await signUpWithEmail({
           email,
           password,
+          confirmPassword,
           username,
           displayName,
           phoneNumber,
           paymentQrUri,
         });
+        if (res.status === 'needs_confirmation') {
+          setPendingConfirmEmail(res.email);
+          setPassword('');
+          setConfirmPassword('');
+          return;
+        }
+        onDone?.();
       } else {
         await signInWithEmail(email, password);
+        onDone?.();
       }
-      onDone?.();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Authentication failed.');
+      const msg = err instanceof Error ? err.message : 'Authentication failed.';
+      if (msg === 'EMAIL_NOT_CONFIRMED') {
+        const cleanEmail = email.includes('@') ? email.trim().toLowerCase() : null;
+        if (cleanEmail) {
+          setPendingConfirmEmail(cleanEmail);
+        } else {
+          setErrorMsg('Please confirm your email via the link in your inbox before signing in.');
+        }
+      } else {
+        setErrorMsg(msg);
+      }
     } finally {
       setBusy(false);
     }
@@ -174,11 +188,16 @@ export function AuthGateView({ onDone, allowBack = false }: AuthGateViewProps) {
 
   const handleGooglePress = async () => {
     setErrorMsg(null);
+    setInfoMsg(null);
     setBusy(true);
     try {
       const res = await signInWithGoogleOAuth();
       if (res.status === 'needs_config') {
-        setGoogleSheetOpen(true);
+        setGoogleConfigReason(
+          res.reason ||
+            'Enable Google in Supabase Auth (Authentication -> Providers -> Google) or provide a Google Web Client ID.',
+        );
+        setGoogleConfigOpen(true);
       } else if (res.status === 'signed_in') {
         if (res.isNewUser) {
           setClaimUserId(res.user.id);
@@ -187,26 +206,6 @@ export function AuthGateView({ onDone, allowBack = false }: AuthGateViewProps) {
           onDone?.();
         }
       }
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Google sign-in failed.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleGoogleQuickSubmit = async () => {
-    setErrorMsg(null);
-    setBusy(true);
-    try {
-      const suggested =
-        gUsername.trim() || deriveUsernameSuggestion(gName || gEmail);
-      await signInWithGoogleProfile({
-        email: gEmail,
-        displayName: gName.trim() || gEmail.split('@')[0] || 'Google User',
-        preferredUsername: suggested,
-      });
-      setGoogleSheetOpen(false);
-      onDone?.();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Google sign-in failed.');
     } finally {
@@ -223,7 +222,7 @@ export function AuthGateView({ onDone, allowBack = false }: AuthGateViewProps) {
     setBusy(true);
     try {
       await saveGoogleClientId(gClientIdDraft);
-      setGoogleSheetOpen(false);
+      setGoogleConfigOpen(false);
       const res = await signInWithGoogleOAuth();
       if (res.status === 'signed_in') {
         if (res.isNewUser) {
@@ -254,6 +253,21 @@ export function AuthGateView({ onDone, allowBack = false }: AuthGateViewProps) {
     }
   };
 
+  const handleResendEmail = async () => {
+    if (!pendingConfirmEmail) return;
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setBusy(true);
+    try {
+      await resendConfirmation(pendingConfirmEmail);
+      setInfoMsg(`Confirmation link resent to ${pendingConfirmEmail}.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to resend email.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleGuest = async () => {
     setBusy(true);
     try {
@@ -263,6 +277,8 @@ export function AuthGateView({ onDone, allowBack = false }: AuthGateViewProps) {
       setBusy(false);
     }
   };
+
+  const verifiedAccounts = accounts.filter((a) => (a.email_verified ?? 1) === 1);
 
   return (
     <KeyboardAvoidingView
@@ -307,15 +323,57 @@ export function AuthGateView({ onDone, allowBack = false }: AuthGateViewProps) {
         </View>
 
         <View style={styles.card}>
-          {claimUserId !== null ? (
+          {pendingConfirmEmail ? (
+            <>
+              <View style={styles.heroBadge}>
+                <Mail size={13} color={theme.yellow} />
+                <Text style={styles.heroBadgeText}>VERIFY EMAIL</Text>
+              </View>
+              <Text style={styles.title}>Check your inbox</Text>
+              <Text style={styles.subtitle}>
+                We sent a confirmation link to{' '}
+                <Text style={{ color: theme.textPrimary, fontWeight: '800' }}>
+                  {pendingConfirmEmail}
+                </Text>
+                . Click the link to confirm ownership of this email & @username, then sign in with your password.
+              </Text>
+
+              {infoMsg ? <Text style={styles.infoBanner}>{infoMsg}</Text> : null}
+              {errorMsg ? <Text style={styles.errorText}>{errorMsg}</Text> : null}
+
+              <TouchableOpacity
+                style={styles.primaryBtn}
+                onPress={() => {
+                  setMode('signin');
+                  setEmail(pendingConfirmEmail);
+                  setPendingConfirmEmail(null);
+                  setErrorMsg(null);
+                  setInfoMsg('Enter your password once your email is confirmed.');
+                }}
+              >
+                <Text style={styles.primaryBtnText}>I Confirmed · Go to Sign In</Text>
+                <ArrowRight size={16} color={theme.yellowInk} />
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.secondaryBtn}
+                onPress={handleResendEmail}
+                disabled={busy}
+              >
+                <Text style={styles.secondaryBtnText}>
+                  {busy ? 'Sending...' : 'Resend Confirmation Email'}
+                </Text>
+              </TouchableOpacity>
+            </>
+          ) : claimUserId !== null ? (
             <>
               <View style={styles.heroBadge}>
                 <Sparkles size={13} color={theme.yellow} />
-                <Text style={styles.heroBadgeText}>GOOGLE CONNECTED</Text>
+                <Text style={styles.heroBadgeText}>GOOGLE VERIFIED</Text>
               </View>
               <Text style={styles.title}>Claim your @username</Text>
               <Text style={styles.subtitle}>
-                Pick the handle your squad sees on splits and leaderboards.
+                Pick the unique handle your squad sees on splits and profiles.
               </Text>
 
               <Text style={styles.fieldLabel}>USERNAME</Text>
@@ -349,17 +407,17 @@ export function AuthGateView({ onDone, allowBack = false }: AuthGateViewProps) {
                 )}
               </TouchableOpacity>
             </>
-          ) : googleSheetOpen ? (
+          ) : googleConfigOpen ? (
             <>
               <View style={styles.sheetHead}>
                 <View style={styles.heroBadge}>
                   <GoogleLogo size={14} />
-                  <Text style={styles.heroBadgeText}>GOOGLE ACCOUNT</Text>
+                  <Text style={styles.heroBadgeText}>GOOGLE OAUTH SETUP</Text>
                 </View>
                 <TouchableOpacity
                   style={styles.closeIconBtn}
                   onPress={() => {
-                    setGoogleSheetOpen(false);
+                    setGoogleConfigOpen(false);
                     setErrorMsg(null);
                   }}
                 >
@@ -367,86 +425,13 @@ export function AuthGateView({ onDone, allowBack = false }: AuthGateViewProps) {
                 </TouchableOpacity>
               </View>
 
-              <Text style={styles.title}>Continue with Google</Text>
+              <Text style={styles.title}>Connect Real Google Sign-In</Text>
               <Text style={styles.subtitle}>
-                Connect with your Google email & @username right away, or paste a Google Web Client ID for live OAuth popup.
+                {googleConfigReason ||
+                  'Plutilya only allows verified Google OAuth sessions (no passwordless bypass).'}
               </Text>
 
-              <Text style={styles.fieldLabel}>GOOGLE EMAIL</Text>
-              <View style={styles.inputWrap}>
-                <Mail size={16} color={theme.textMuted} />
-                <TextInput
-                  style={styles.input}
-                  value={gEmail}
-                  onChangeText={(txt) => {
-                    setGEmail(txt);
-                    if (!gUsername && txt.includes('@')) {
-                      setGUsername(deriveUsernameSuggestion(txt));
-                    }
-                  }}
-                  placeholder="you@gmail.com"
-                  placeholderTextColor={theme.textMuted}
-                  keyboardType="email-address"
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                />
-              </View>
-
-              <Text style={styles.fieldLabel}>FULL NAME</Text>
-              <View style={styles.inputWrap}>
-                <User size={16} color={theme.textMuted} />
-                <TextInput
-                  style={styles.input}
-                  value={gName}
-                  onChangeText={(txt) => {
-                    setGName(txt);
-                    if (!gUsername && txt.trim().length >= 3) {
-                      setGUsername(deriveUsernameSuggestion(txt));
-                    }
-                  }}
-                  placeholder="Alex Mercer"
-                  placeholderTextColor={theme.textMuted}
-                />
-              </View>
-
-              <Text style={styles.fieldLabel}>USERNAME</Text>
-              <View style={styles.inputWrap}>
-                <AtSign size={16} color={theme.textMuted} />
-                <TextInput
-                  style={styles.input}
-                  value={gUsername}
-                  onChangeText={setGUsername}
-                  placeholder="alex_mercer"
-                  placeholderTextColor={theme.textMuted}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                />
-              </View>
-
-              {errorMsg ? <Text style={styles.errorText}>{errorMsg}</Text> : null}
-
-              <TouchableOpacity
-                style={styles.primaryBtn}
-                onPress={handleGoogleQuickSubmit}
-                disabled={busy}
-              >
-                {busy ? (
-                  <ActivityIndicator color={theme.yellowInk} />
-                ) : (
-                  <>
-                    <GoogleLogo size={16} />
-                    <Text style={styles.primaryBtnText}>Connect Google Profile</Text>
-                  </>
-                )}
-              </TouchableOpacity>
-
-              <View style={styles.dividerRow}>
-                <View style={styles.dividerLine} />
-                <Text style={styles.dividerText}>OR REAL GOOGLE OAUTH</Text>
-                <View style={styles.dividerLine} />
-              </View>
-
-              <Text style={styles.fieldLabel}>GOOGLE WEB CLIENT ID (OPTIONAL)</Text>
+              <Text style={styles.fieldLabel}>GOOGLE WEB CLIENT ID</Text>
               <View style={styles.inputWrap}>
                 <KeyRound size={15} color={theme.textMuted} />
                 <TextInput
@@ -460,14 +445,23 @@ export function AuthGateView({ onDone, allowBack = false }: AuthGateViewProps) {
                 />
               </View>
 
+              {errorMsg ? <Text style={styles.errorText}>{errorMsg}</Text> : null}
+
               <TouchableOpacity
-                style={styles.secondaryBtn}
+                style={styles.primaryBtn}
                 onPress={handleSaveClientIdAndLaunch}
                 disabled={busy}
               >
-                <Text style={styles.secondaryBtnText}>
-                  Save Client ID & Launch Google OAuth
-                </Text>
+                {busy ? (
+                  <ActivityIndicator color={theme.yellowInk} />
+                ) : (
+                  <>
+                    <GoogleLogo size={16} />
+                    <Text style={styles.primaryBtnText}>
+                      Save Client ID & Launch Google OAuth
+                    </Text>
+                  </>
+                )}
               </TouchableOpacity>
             </>
           ) : (
@@ -477,13 +471,13 @@ export function AuthGateView({ onDone, allowBack = false }: AuthGateViewProps) {
                 <Text style={styles.heroBadgeText}>PLUTILYA ACCOUNT</Text>
               </View>
               <Text style={styles.title}>
-                {mode === 'signup' ? 'Claim your handle' : 'Welcome back'}
+                {mode === 'signup' ? 'Create your account' : 'Sign in to Plutilya'}
               </Text>
               <Text style={styles.subtitle}>
-                Sign in with Google or Email and pick a unique @username for your ledger & squad splits.
+                Verified Google OAuth or Email + Password with a globally unique @username.
               </Text>
 
-              {/* Option 1: Google Sign-In */}
+              {/* Option 1: Real Google OAuth */}
               <TouchableOpacity
                 style={styles.googleBtn}
                 onPress={handleGooglePress}
@@ -495,7 +489,7 @@ export function AuthGateView({ onDone, allowBack = false }: AuthGateViewProps) {
 
               <View style={styles.dividerRow}>
                 <View style={styles.dividerLine} />
-                <Text style={styles.dividerText}>OR WITH EMAIL</Text>
+                <Text style={styles.dividerText}>OR WITH EMAIL & PASSWORD</Text>
                 <View style={styles.dividerLine} />
               </View>
 
@@ -506,6 +500,7 @@ export function AuthGateView({ onDone, allowBack = false }: AuthGateViewProps) {
                   onPress={() => {
                     setMode('signup');
                     setErrorMsg(null);
+                    setInfoMsg(null);
                   }}
                 >
                   <Text
@@ -522,6 +517,7 @@ export function AuthGateView({ onDone, allowBack = false }: AuthGateViewProps) {
                   onPress={() => {
                     setMode('signin');
                     setErrorMsg(null);
+                    setInfoMsg(null);
                   }}
                 >
                   <Text
@@ -625,7 +621,7 @@ export function AuthGateView({ onDone, allowBack = false }: AuthGateViewProps) {
               ) : null}
 
               <Text style={styles.fieldLabel}>
-                {mode === 'signup' ? 'EMAIL' : 'EMAIL OR @USERNAME'}
+                {mode === 'signup' ? 'EMAIL ADDRESS' : 'EMAIL OR @USERNAME'}
               </Text>
               <View style={styles.inputWrap}>
                 <Mail size={16} color={theme.textMuted} />
@@ -665,6 +661,26 @@ export function AuthGateView({ onDone, allowBack = false }: AuthGateViewProps) {
                 </TouchableOpacity>
               </View>
 
+              {mode === 'signup' ? (
+                <>
+                  <Text style={styles.fieldLabel}>CONFIRM PASSWORD</Text>
+                  <View style={styles.inputWrap}>
+                    <KeyRound size={16} color={theme.textMuted} />
+                    <TextInput
+                      style={styles.input}
+                      value={confirmPassword}
+                      onChangeText={setConfirmPassword}
+                      placeholder="Re-enter your password"
+                      placeholderTextColor={theme.textMuted}
+                      secureTextEntry={!showPass}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                    />
+                  </View>
+                </>
+              ) : null}
+
+              {infoMsg ? <Text style={styles.infoBanner}>{infoMsg}</Text> : null}
               {errorMsg ? <Text style={styles.errorText}>{errorMsg}</Text> : null}
 
               <TouchableOpacity
@@ -684,11 +700,13 @@ export function AuthGateView({ onDone, allowBack = false }: AuthGateViewProps) {
                 )}
               </TouchableOpacity>
 
-              {accounts.length > 0 ? (
+              {verifiedAccounts.length > 0 ? (
                 <View style={styles.savedAccountsBox}>
-                  <Text style={styles.savedTitle}>SAVED ACCOUNTS ON DEVICE</Text>
+                  <Text style={styles.savedTitle}>
+                    RECENT ACCOUNTS (PASSWORD REQUIRED)
+                  </Text>
                   <View style={styles.savedRow}>
-                    {accounts.map((acc) => {
+                    {verifiedAccounts.map((acc) => {
                       const active = user?.id === acc.id;
                       return (
                         <TouchableOpacity
@@ -697,9 +715,16 @@ export function AuthGateView({ onDone, allowBack = false }: AuthGateViewProps) {
                             styles.accountChip,
                             active && styles.accountChipActive,
                           ]}
-                          onPress={async () => {
-                            await switchAccount(acc.id);
-                            onDone?.();
+                          onPress={() => {
+                            if (acc.auth_provider === 'google') {
+                              void handleGooglePress();
+                              return;
+                            }
+                            setMode('signin');
+                            setEmail(acc.email);
+                            setPassword('');
+                            setErrorMsg(null);
+                            setInfoMsg(`Enter password for @${acc.username} to sign in.`);
                           }}
                         >
                           <Text
@@ -965,6 +990,16 @@ const createStyles = (THEME: AppTheme) =>
       fontSize: 11,
       fontWeight: '700',
       marginTop: 5,
+    },
+    infoBanner: {
+      color: THEME.mint,
+      fontSize: 12,
+      fontWeight: '700',
+      marginTop: 12,
+      backgroundColor: THEME.successBg,
+      paddingHorizontal: 12,
+      paddingVertical: 9,
+      borderRadius: 10,
     },
     errorText: {
       color: THEME.danger,

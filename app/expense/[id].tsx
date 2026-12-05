@@ -14,10 +14,11 @@ import {
   Check,
   Clock,
   Receipt,
+  Trash2,
   X,
 } from 'lucide-react-native';
 import { CATEGORY_MAP } from '../../src/constants/categories';
-import { markExpenseAsPaid } from '../../src/db/expensesRepo';
+import { deleteExpense, markExpenseAsPaid } from '../../src/db/expensesRepo';
 import { getExpenseById, getItemsByExpenseId } from '../../src/db/itemsRepo';
 import { getAllFriends } from '../../src/db/groupsRepo';
 import {
@@ -33,6 +34,7 @@ import { formatSplitShareMessage } from '../../src/services/splitEngine';
 import { recordAppCheckinAndEvaluate } from '../../src/services/achievementsEngine';
 import { useViceFeedback } from '../../src/context/ViceFeedbackContext';
 import { shareText } from '../../src/utils/shareText';
+import { confirmAction } from '../../src/utils/dialogs';
 import { formatFullDateTime } from '../../src/utils/dateUtils';
 import type { Expense, ExpenseItem, Friend } from '../../src/types/models';
 import { useTheme, useThemedStyles } from '../../src/context/ThemeContext';
@@ -392,6 +394,26 @@ export default function ExpenseDetailScreen() {
             </Text>
           </View>
         </SpringButton>
+
+        {isOwner ? (
+          <TouchableOpacity
+            style={styles.deleteSpendBtn}
+            onPress={() => {
+              confirmAction(
+                'Delete Spend?',
+                `Delete "${expense.merchant}" (${formatINR(expense.amount)}) and all its splits?`,
+                async () => {
+                  await deleteExpense(expense.id);
+                  if (router.canGoBack()) router.back();
+                  else router.replace('/(tabs)/dashboard');
+                },
+              );
+            }}
+          >
+            <Trash2 size={14} color={THEME.danger} />
+            <Text style={styles.deleteSpendText}>Delete Spend</Text>
+          </TouchableOpacity>
+        ) : null}
       </ScrollView>
     </ViceScreen>
   );
@@ -810,4 +832,15 @@ const createStyles = (THEME: AppTheme) =>
       borderColor: THEME.ctaBorder,
     },
     splitNavBtnText: { color: THEME.yellowInk, fontSize: 14, fontWeight: '900' },
+  deleteSpendBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    marginTop: 12,
+    paddingVertical: 12,
+    borderRadius: 10,
+    backgroundColor: THEME.dangerBg,
+  },
+  deleteSpendText: { color: THEME.danger, fontSize: 13, fontWeight: '800' },
   });

@@ -10,17 +10,35 @@ import {
 import {
   getAuthSessionState,
   GOOGLE_CLIENT_ID_KEY,
+  isUsernameAvailable as isLocalUsernameAvailable,
   listAllUsers,
-  loginWithEmail,
-  registerWithEmail,
+  loginWithEmail as loginLocalWithEmail,
+  registerWithEmail as registerLocalWithEmail,
+  resolveEmailForLogin,
   setActiveUserSession,
   setGuestMode,
   updateUserProfile,
   upsertGoogleUser,
+  upsertVerifiedCloudUser,
   type UserAccount,
 } from '../db/authRepo';
 import { setSetting } from '../db/settingsRepo';
 import { startGoogleOAuth } from '../services/googleAuth';
+import {
+  getSupabaseConfig,
+  isRemoteUsernameAvailable,
+  pushProfileChangesToCloud,
+  resendCloudConfirmation,
+  saveCloudTokens,
+  signInCloudAuth,
+  signOutCloudAccount,
+  signUpCloudAuth,
+} from '../services/supabaseSync';
+import { validateEmail, validatePassword, validateUsername } from '../utils/authValidation';
+
+export type SignUpResult =
+  | { status: 'signed_in'; user: UserAccount }
+  | { status: 'needs_confirmation'; email: string };
 
 interface AuthContextValue {
   ready: boolean;
@@ -29,29 +47,29 @@ interface AuthContextValue {
   accounts: UserAccount[];
   googleClientId: string | null;
   needsAuthGate: boolean;
+  checkUsernameAvailable: (username: string) => Promise<{
+    valid: boolean;
+    available: boolean;
+    normalized: string;
+    message: string;
+  }>;
   signUpWithEmail: (params: {
     email: string;
     password: string;
+    confirmPassword: string;
     username: string;
     displayName?: string;
     phoneNumber?: string | null;
     paymentQrUri?: string | null;
-  }) => Promise<UserAccount>;
+  }) => Promise<SignUpResult>;
   signInWithEmail: (identifier: string, password: string) => Promise<UserAccount>;
+  resendConfirmation: (email: string) => Promise<void>;
   signInWithGoogleOAuth: () => Promise<
     | { status: 'signed_in'; user: UserAccount; isNewUser: boolean }
-    | { status: 'needs_config' }
+    | { status: 'needs_config'; reason?: string }
     | { status: 'cancelled' }
   >;
-  signInWithGoogleProfile: (params: {
-    email: string;
-    displayName: string;
-    preferredUsername?: string;
-    googleSub?: string | null;
-    avatarUrl?: string | null;
-  }) => Promise<{ user: UserAccount; isNewUser: boolean }>;
   continueAsGuest: () => Promise<void>;
-  switchAccount: (userId: number) => Promise<void>;
   updateProfile: (updates: {
     username?: string;
     displayName?: string;
@@ -91,50 +109,149 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void refreshAccounts();
   }, [refreshAccounts]);
 
+  const checkUsernameAvailable = useCallback(
+    async (raw: string) => {
+      const check = validateUsername(raw);
+      if (!check.valid) {
+        return {
+          valid: false,
+          available: false,
+          normalized: check.normalized,
+          message: check.error ?? 'Invalid username',
+        };
+      }
+      const [localOk, remoteOk] = await Promise.all([
+        isLocalUsernameAvailable(check.normalized, user?.id),
+        isRemoteUsernameAvailable(check.normalized, user?.cloud_user_id),
+      ]);
+      const avail = localOk && remoteOk;
+      return {
+        valid: true,
+        available: avail,
+        normalized: check.normalized,
+        message: avail
+          ? `@${check.normalized} is available`
+          : `@${check.normalized} is already taken`,
+      };
+    },
+    [user?.cloud_user_id, user?.id],
+  );
+
   const signUpWithEmail = useCallback(
     async (params: {
       email: string;
       password: string;
+      confirmPassword: string;
       username: string;
       displayName?: string;
       phoneNumber?: string | null;
       paymentQrUri?: string | null;
-    }) => {
-      const created = await registerWithEmail(params);
+    }): Promise<SignUpResult> => {
+      const emailCheck = validateEmail(params.email);
+      if (!emailCheck.valid) throw new Error(emailCheck.error);
+      const passCheck = validatePassword(params.password);
+      if (!passCheck.valid) throw new Error(passCheck.error);
+      if (params.password !== params.confirmPassword) {
+        throw new Error('Passwords do not match.');
+      }
+
+      const uCheck = await checkUsernameAvailable(params.username);
+      if (!uCheck.valid || !uCheck.available) {
+        throw new Error(uCheck.message);
+      }
+
+      const sbCfg = await getSupabaseConfig();
+      if (sbCfg.url && sbCfg.anonKey) {
+        const cloudRes = await signUpCloudAuth({
+          email: emailCheck.normalized,
+          password: params.password,
+          username: uCheck.normalized,
+          displayName: params.displayName,
+          phoneNumber: params.phoneNumber,
+        });
+
+        const localAcc = await registerLocalWithEmail({
+          email: emailCheck.normalized,
+          password: params.password,
+          username: uCheck.normalized,
+          displayName: params.displayName,
+          phoneNumber: params.phoneNumber,
+          paymentQrUri: params.paymentQrUri,
+          emailVerified: !cloudRes.needsEmailConfirmation,
+          cloudUserId: cloudRes.cloudUserId,
+          activateSession: !cloudRes.needsEmailConfirmation,
+        });
+
+        if (cloudRes.needsEmailConfirmation) {
+          await refreshAccounts();
+          return { status: 'needs_confirmation', email: emailCheck.normalized };
+        }
+
+        await pushProfileChangesToCloud(localAcc);
+        await refreshAccounts();
+        return { status: 'signed_in', user: localAcc };
+      }
+
+      const created = await registerLocalWithEmail({
+        email: emailCheck.normalized,
+        password: params.password,
+        username: uCheck.normalized,
+        displayName: params.displayName,
+        phoneNumber: params.phoneNumber,
+        paymentQrUri: params.paymentQrUri,
+      });
       await refreshAccounts();
-      return created;
+      return { status: 'signed_in', user: created };
     },
-    [refreshAccounts],
+    [checkUsernameAvailable, refreshAccounts],
   );
 
   const signInWithEmail = useCallback(
     async (identifier: string, password: string) => {
-      const loggedIn = await loginWithEmail(identifier, password);
+      if (!identifier.trim()) throw new Error('Enter your email or @username.');
+      if (!password) throw new Error('Enter your password.');
+
+      const sbCfg = await getSupabaseConfig();
+      if (sbCfg.url && sbCfg.anonKey) {
+        const email = await resolveEmailForLogin(identifier);
+        const cloud = await signInCloudAuth({ email, password });
+        const acc = await upsertVerifiedCloudUser({
+          email: cloud.email,
+          username: cloud.username,
+          displayName: cloud.displayName,
+          phoneNumber: cloud.phoneNumber,
+          paymentQrUri: cloud.paymentQrUri,
+          avatarUrl: cloud.avatarUrl,
+          bio: cloud.bio,
+          isPublic: cloud.isPublic,
+          cloudUserId: cloud.cloudUserId,
+          passwordForLocalShadow: password,
+          authProvider: 'email',
+        });
+        await refreshAccounts();
+        return acc;
+      }
+
+      const loggedIn = await loginLocalWithEmail(identifier, password);
       await refreshAccounts();
       return loggedIn;
     },
     [refreshAccounts],
   );
 
-  const signInWithGoogleProfile = useCallback(
-    async (params: {
-      email: string;
-      displayName: string;
-      preferredUsername?: string;
-      googleSub?: string | null;
-      avatarUrl?: string | null;
-    }) => {
-      const result = await upsertGoogleUser(params);
-      await refreshAccounts();
-      return result;
-    },
-    [refreshAccounts],
-  );
+  const resendConfirmation = useCallback(async (email: string) => {
+    await resendCloudConfirmation(email);
+  }, []);
 
   const signInWithGoogleOAuth = useCallback(async () => {
-    const res = await startGoogleOAuth(googleClientId);
+    const sbCfg = await getSupabaseConfig();
+    const res = await startGoogleOAuth({
+      googleClientId,
+      supabaseUrl: sbCfg.url,
+      supabaseAnonKey: sbCfg.anonKey,
+    });
     if (res.status === 'needs_config') {
-      return { status: 'needs_config' as const };
+      return { status: 'needs_config' as const, reason: res.reason };
     }
     if (res.status === 'cancelled') {
       return { status: 'cancelled' as const };
@@ -142,12 +259,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (res.status === 'error') {
       throw new Error(res.message);
     }
+
+    if (res.profile.supabaseAccessToken && res.profile.supabaseUserId) {
+      await saveCloudTokens(
+        res.profile.supabaseAccessToken,
+        res.profile.supabaseUserId,
+      );
+    }
+
     const upserted = await upsertGoogleUser({
       email: res.profile.email,
       googleSub: res.profile.googleSub,
       displayName: res.profile.displayName,
       avatarUrl: res.profile.avatarUrl,
     });
+
+    if (res.profile.supabaseAccessToken && res.profile.supabaseUserId) {
+      await pushProfileChangesToCloud({
+        ...upserted.user,
+        cloud_user_id: res.profile.supabaseUserId,
+      });
+    }
+
     await refreshAccounts();
     return {
       status: 'signed_in' as const,
@@ -161,14 +294,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await refreshAccounts();
   }, [refreshAccounts]);
 
-  const switchAccount = useCallback(
-    async (userId: number) => {
-      await setActiveUserSession(userId);
-      await refreshAccounts();
-    },
-    [refreshAccounts],
-  );
-
   const updateProfile = useCallback(
     async (updates: {
       username?: string;
@@ -180,11 +305,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       isPublic?: boolean;
     }) => {
       if (!user) throw new Error('No active account.');
+      if (updates.username !== undefined) {
+        const uCheck = await checkUsernameAvailable(updates.username);
+        if (!uCheck.valid || !uCheck.available) {
+          throw new Error(uCheck.message);
+        }
+      }
       const updated = await updateUserProfile(user.id, updates);
+      await pushProfileChangesToCloud(updated).catch(() => {});
       await refreshAccounts();
       return updated;
     },
-    [user, refreshAccounts],
+    [checkUsernameAvailable, refreshAccounts, user],
   );
 
   const saveGoogleClientId = useCallback(async (clientId: string) => {
@@ -196,6 +328,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signOut = useCallback(async () => {
     await setActiveUserSession(null);
     await setGuestMode(false);
+    await signOutCloudAccount();
     await refreshAccounts();
   }, [refreshAccounts]);
 
@@ -209,12 +342,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       accounts,
       googleClientId,
       needsAuthGate,
+      checkUsernameAvailable,
       signUpWithEmail,
       signInWithEmail,
+      resendConfirmation,
       signInWithGoogleOAuth,
-      signInWithGoogleProfile,
       continueAsGuest,
-      switchAccount,
       updateProfile,
       saveGoogleClientId,
       signOut,
@@ -227,12 +360,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       accounts,
       googleClientId,
       needsAuthGate,
+      checkUsernameAvailable,
       signUpWithEmail,
       signInWithEmail,
+      resendConfirmation,
       signInWithGoogleOAuth,
-      signInWithGoogleProfile,
       continueAsGuest,
-      switchAccount,
       updateProfile,
       saveGoogleClientId,
       signOut,

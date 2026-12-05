@@ -13,7 +13,7 @@ create table if not exists public.profiles (
   avatar_url     text,
   bio            text,
   is_public      boolean not null default true,
-  trust_score    integer not null default 650,
+  trust_score    integer not null default 0,
   updated_at     timestamptz not null default now()
 );
 

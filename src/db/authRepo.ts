@@ -29,6 +29,8 @@ export interface UserAccount {
   payment_qr_uri: string | null;
   bio: string | null;
   is_public: number;
+  email_verified: number;
+  cloud_user_id: string | null;
   auth_provider: AuthProviderKind;
   google_sub: string | null;
   avatar_url: string | null;
@@ -58,6 +60,8 @@ async function getDb(): Promise<SQLite.SQLiteDatabase> {
         payment_qr_uri TEXT,
         bio            TEXT,
         is_public      INTEGER NOT NULL DEFAULT 1,
+        email_verified INTEGER NOT NULL DEFAULT 1,
+        cloud_user_id  TEXT,
         created_at     TEXT    NOT NULL DEFAULT (datetime('now'))
       );
       CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);
@@ -123,6 +127,16 @@ export async function findUserByUsername(username: string): Promise<UserAccount 
   return rows[0] ? toPublicUser(rows[0]) : null;
 }
 
+export async function resolveEmailForLogin(identifier: string): Promise<string> {
+  const trimmed = identifier.trim();
+  const isEmail = trimmed.includes('@') && !trimmed.startsWith('@');
+  if (isEmail) return trimmed.toLowerCase();
+  const normalized = normalizeUsername(trimmed);
+  const existing = await findUserByUsername(normalized);
+  if (existing) return existing.email;
+  throw new Error('Enter the email address for your account to sign in.');
+}
+
 export async function listAllUsers(): Promise<UserAccount[]> {
   const db = await getDb();
   const rows = await db.getAllAsync<UserRow>(
@@ -148,6 +162,9 @@ export async function registerWithEmail(params: {
   displayName?: string;
   phoneNumber?: string | null;
   paymentQrUri?: string | null;
+  emailVerified?: boolean;
+  cloudUserId?: string | null;
+  activateSession?: boolean;
 }): Promise<UserAccount> {
   const emailCheck = validateEmail(params.email);
   if (!emailCheck.valid) throw new Error(emailCheck.error);
@@ -159,15 +176,15 @@ export async function registerWithEmail(params: {
   if (!passCheck.valid) throw new Error(passCheck.error);
 
   const db = await getDb();
-  const existingEmail = await db.getAllAsync<{ id: number }>(
-    `SELECT id FROM users WHERE email = ?`,
+  const existingEmail = await db.getAllAsync<{ id: number; email_verified: number }>(
+    `SELECT id, COALESCE(email_verified, 1) AS email_verified FROM users WHERE email = ?`,
     [emailCheck.normalized],
   );
-  if (existingEmail.length > 0) {
+  if (existingEmail.length > 0 && existingEmail[0].email_verified === 1) {
     throw new Error('An account with this email already exists.');
   }
 
-  const available = await isUsernameAvailable(userCheck.normalized);
+  const available = await isUsernameAvailable(userCheck.normalized, existingEmail[0]?.id);
   if (!available) {
     throw new Error(`@${userCheck.normalized} is already taken.`);
   }
@@ -179,24 +196,133 @@ export async function registerWithEmail(params: {
     ? sanitizePhoneNumber(params.phoneNumber) || null
     : null;
   const cleanQr = sanitizeImageUri(params.paymentQrUri);
+  const verifiedInt = params.emailVerified === false ? 0 : 1;
 
-  const result = await db.runAsync(
-    `INSERT INTO users (username, display_name, email, password_hash, auth_provider, phone_number, payment_qr_uri)
-     VALUES (?, ?, ?, ?, 'email', ?, ?)`,
-    [
-      userCheck.normalized,
-      displayName,
-      emailCheck.normalized,
-      passwordHash,
-      cleanPhone,
-      cleanQr,
-    ],
-  );
+  let targetId: number;
+  if (existingEmail.length > 0) {
+    targetId = existingEmail[0].id;
+    await db.runAsync(
+      `UPDATE users
+       SET username = ?, display_name = ?, password_hash = ?, phone_number = ?,
+           payment_qr_uri = ?, email_verified = ?, cloud_user_id = ?
+       WHERE id = ?`,
+      [
+        userCheck.normalized,
+        displayName,
+        passwordHash,
+        cleanPhone,
+        cleanQr,
+        verifiedInt,
+        params.cloudUserId ?? null,
+        targetId,
+      ],
+    );
+  } else {
+    const result = await db.runAsync(
+      `INSERT INTO users (username, display_name, email, password_hash, auth_provider, phone_number, payment_qr_uri, email_verified, cloud_user_id)
+       VALUES (?, ?, ?, ?, 'email', ?, ?, ?, ?)`,
+      [
+        userCheck.normalized,
+        displayName,
+        emailCheck.normalized,
+        passwordHash,
+        cleanPhone,
+        cleanQr,
+        verifiedInt,
+        params.cloudUserId ?? null,
+      ],
+    );
+    targetId = result.lastInsertRowId;
+  }
 
-  const created = await findUserById(result.lastInsertRowId);
+  const created = await findUserById(targetId);
   if (!created) throw new Error('Failed to create account.');
-  await setActiveUserSession(created.id);
+  if (params.activateSession !== false && verifiedInt === 1) {
+    await setActiveUserSession(created.id);
+  }
   return created;
+}
+
+export async function upsertVerifiedCloudUser(params: {
+  email: string;
+  username: string;
+  displayName?: string | null;
+  phoneNumber?: string | null;
+  paymentQrUri?: string | null;
+  avatarUrl?: string | null;
+  bio?: string | null;
+  isPublic?: boolean;
+  cloudUserId: string;
+  passwordForLocalShadow?: string;
+  authProvider?: AuthProviderKind;
+}): Promise<UserAccount> {
+  const emailCheck = validateEmail(params.email);
+  if (!emailCheck.valid) throw new Error(emailCheck.error);
+  const cleanUsername = normalizeUsername(params.username) || deriveUsernameSuggestion(emailCheck.normalized);
+  const db = await getDb();
+
+  const existing = await db.getAllAsync<UserRow>(
+    `SELECT * FROM users WHERE email = ?`,
+    [emailCheck.normalized],
+  );
+  const passwordHash = params.passwordForLocalShadow
+    ? hashPassword(params.passwordForLocalShadow)
+    : existing[0]?.password_hash ?? null;
+
+  let userId: number;
+  if (existing[0]) {
+    userId = existing[0].id;
+    await db.runAsync(
+      `UPDATE users
+       SET username = ?,
+           display_name = ?,
+           password_hash = COALESCE(?, password_hash),
+           phone_number = COALESCE(?, phone_number),
+           payment_qr_uri = COALESCE(?, payment_qr_uri),
+           avatar_url = COALESCE(?, avatar_url),
+           bio = COALESCE(?, bio),
+           is_public = ?,
+           email_verified = 1,
+           cloud_user_id = ?
+       WHERE id = ?`,
+      [
+        cleanUsername,
+        sanitizeText(params.displayName ?? '', 50) || existing[0].display_name || `@${cleanUsername}`,
+        passwordHash,
+        params.phoneNumber ? sanitizePhoneNumber(params.phoneNumber) || null : null,
+        sanitizeImageUri(params.paymentQrUri),
+        sanitizeImageUri(params.avatarUrl),
+        params.bio ? sanitizeText(params.bio, 160, true) : null,
+        params.isPublic === false ? 0 : 1,
+        params.cloudUserId,
+        userId,
+      ],
+    );
+  } else {
+    const res = await db.runAsync(
+      `INSERT INTO users (username, display_name, email, password_hash, auth_provider, phone_number, payment_qr_uri, avatar_url, bio, is_public, email_verified, cloud_user_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+      [
+        cleanUsername,
+        sanitizeText(params.displayName ?? '', 50) || `@${cleanUsername}`,
+        emailCheck.normalized,
+        passwordHash,
+        params.authProvider ?? 'email',
+        params.phoneNumber ? sanitizePhoneNumber(params.phoneNumber) || null : null,
+        sanitizeImageUri(params.paymentQrUri),
+        sanitizeImageUri(params.avatarUrl),
+        params.bio ? sanitizeText(params.bio, 160, true) : null,
+        params.isPublic === false ? 0 : 1,
+        params.cloudUserId,
+      ],
+    );
+    userId = res.lastInsertRowId;
+  }
+
+  const acc = await findUserById(userId);
+  if (!acc) throw new Error('Failed to load verified account.');
+  await setActiveUserSession(acc.id);
+  return acc;
 }
 
 const loginAttempts = new Map<string, { count: number; lockUntil: number }>();
@@ -238,6 +364,9 @@ export async function loginWithEmail(
   if (!user) {
     recordFailedLogin(lookup);
     throw new Error('Invalid credentials.');
+  }
+  if (user.email_verified === 0) {
+    throw new Error('Please confirm your email address via the link sent to your inbox first.');
   }
   if (user.auth_provider === 'google' && !user.password_hash) {
     throw new Error('This account uses Google Sign-In. Continue with Google instead.');

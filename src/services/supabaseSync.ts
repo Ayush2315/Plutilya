@@ -124,6 +124,258 @@ export async function testSupabaseConnection(): Promise<{ ok: boolean; message: 
   return { ok: true, message: 'Connected to Supabase!' };
 }
 
+export async function saveCloudTokens(
+  accessToken: string,
+  cloudUserId: string,
+): Promise<void> {
+  await setSetting(SUPABASE_TOKEN_KEY, accessToken);
+  await setSetting(SUPABASE_USER_ID_KEY, cloudUserId);
+}
+
+export async function isRemoteUsernameAvailable(
+  rawUsername: string,
+  excludeCloudUserId?: string | null,
+): Promise<boolean> {
+  const cfg = await getSupabaseConfig();
+  if (!cfg.url || !cfg.anonKey) return true;
+  const clean = normalizeUsername(rawUsername);
+  if (!clean) return false;
+
+  const token = await getSetting(SUPABASE_TOKEN_KEY);
+  try {
+    const resp = await fetch(
+      `${cfg.url}/rest/v1/profiles?username=eq.${encodeURIComponent(clean)}&select=id&limit=1`,
+      { headers: buildRestHeaders(cfg.anonKey, token) },
+    );
+    if (!resp.ok) return true;
+    const rows = (await resp.json()) as { id: string }[];
+    if (rows.length === 0) return true;
+    if (excludeCloudUserId && rows[0].id === excludeCloudUserId) return true;
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+export async function signUpCloudAuth(params: {
+  email: string;
+  password: string;
+  username: string;
+  displayName?: string;
+  phoneNumber?: string | null;
+}): Promise<{
+  needsEmailConfirmation: boolean;
+  cloudUserId: string;
+  accessToken?: string;
+}> {
+  const cfg = await getSupabaseConfig();
+  if (!cfg.url || !cfg.anonKey) {
+    throw new Error('Supabase is not configured.');
+  }
+
+  const avail = await isRemoteUsernameAvailable(params.username);
+  if (!avail) {
+    throw new Error(`@${normalizeUsername(params.username)} is already taken.`);
+  }
+
+  const redirectTo =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : undefined;
+
+  const resp = await fetch(`${cfg.url}/auth/v1/signup`, {
+    method: 'POST',
+    headers: {
+      apikey: cfg.anonKey,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      email: params.email.trim().toLowerCase(),
+      password: params.password,
+      data: {
+        username: normalizeUsername(params.username),
+        display_name: (params.displayName ?? '').trim() || `@${normalizeUsername(params.username)}`,
+        phone_number: params.phoneNumber?.trim() || null,
+      },
+      ...(redirectTo ? { email_redirect_to: redirectTo } : {}),
+    }),
+  });
+
+  const data = (await resp.json()) as {
+    access_token?: string;
+    id?: string;
+    user?: { id?: string; identities?: unknown[]; confirmation_sent_at?: string };
+    error_description?: string;
+    msg?: string;
+  };
+
+  const userId = data.user?.id || data.id;
+  if (!resp.ok || !userId) {
+    throw new Error(
+      data.error_description || data.msg || 'Could not create account.',
+    );
+  }
+
+  // Supabase returns empty identities array if email is already registered when email confirmation is on
+  if (Array.isArray(data.user?.identities) && data.user.identities.length === 0) {
+    throw new Error('An account with this email already exists. Please sign in.');
+  }
+
+  if (data.access_token) {
+    await saveCloudTokens(data.access_token, userId);
+    return { needsEmailConfirmation: false, cloudUserId: userId, accessToken: data.access_token };
+  }
+
+  return { needsEmailConfirmation: true, cloudUserId: userId };
+}
+
+export async function resendCloudConfirmation(email: string): Promise<void> {
+  const cfg = await getSupabaseConfig();
+  if (!cfg.url || !cfg.anonKey) {
+    throw new Error('Supabase is not configured.');
+  }
+  const resp = await fetch(`${cfg.url}/auth/v1/resend`, {
+    method: 'POST',
+    headers: {
+      apikey: cfg.anonKey,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      type: 'signup',
+      email: email.trim().toLowerCase(),
+    }),
+  });
+  if (!resp.ok) {
+    const err = (await resp.json().catch(() => ({}))) as { msg?: string; error_description?: string };
+    throw new Error(err.error_description || err.msg || 'Could not resend confirmation email.');
+  }
+}
+
+export async function signInCloudAuth(params: {
+  email: string;
+  password: string;
+}): Promise<{
+  cloudUserId: string;
+  accessToken: string;
+  email: string;
+  username: string;
+  displayName: string;
+  phoneNumber: string | null;
+  paymentQrUri: string | null;
+  avatarUrl: string | null;
+  bio: string | null;
+  isPublic: boolean;
+}> {
+  const cfg = await getSupabaseConfig();
+  if (!cfg.url || !cfg.anonKey) {
+    throw new Error('Supabase is not configured.');
+  }
+
+  const resp = await fetch(`${cfg.url}/auth/v1/token?grant_type=password`, {
+    method: 'POST',
+    headers: {
+      apikey: cfg.anonKey,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      email: params.email.trim().toLowerCase(),
+      password: params.password,
+    }),
+  });
+
+  const data = (await resp.json()) as {
+    access_token?: string;
+    user?: {
+      id?: string;
+      email?: string;
+      user_metadata?: {
+        username?: string;
+        display_name?: string;
+        phone_number?: string | null;
+      };
+    };
+    error?: string;
+    error_code?: string;
+    error_description?: string;
+    msg?: string;
+  };
+
+  if (!resp.ok || !data.access_token || !data.user?.id) {
+    const msg = data.error_description || data.msg || 'Invalid credentials.';
+    if (/email not confirmed/i.test(msg) || data.error_code === 'email_not_confirmed') {
+      throw new Error('EMAIL_NOT_CONFIRMED');
+    }
+    throw new Error(msg);
+  }
+
+  const token = data.access_token;
+  const userId = data.user.id;
+  await saveCloudTokens(token, userId);
+
+  // Fetch existing remote profile or initialize it from user_metadata
+  let remoteProfile: RemoteProfileRecord | null = null;
+  const profResp = await fetch(
+    `${cfg.url}/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}&select=*&limit=1`,
+    { headers: buildRestHeaders(cfg.anonKey, token) },
+  );
+  if (profResp.ok) {
+    const list = (await profResp.json()) as RemoteProfileRecord[];
+    remoteProfile = list[0] ?? null;
+  }
+
+  const meta = data.user.user_metadata ?? {};
+  const resolvedEmail = data.user.email || params.email.trim().toLowerCase();
+  const resolvedUsername =
+    remoteProfile?.username ||
+    meta.username ||
+    resolvedEmail.split('@')[0].toLowerCase().replace(/[^a-z0-9_]/g, '_').slice(0, 18);
+  const resolvedDisplay =
+    remoteProfile?.display_name || meta.display_name || `@${resolvedUsername}`;
+  const resolvedPhone = remoteProfile?.phone_number ?? meta.phone_number ?? null;
+
+  if (!remoteProfile) {
+    await fetch(`${cfg.url}/rest/v1/profiles`, {
+      method: 'POST',
+      headers: {
+        apikey: cfg.anonKey,
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+        Prefer: 'resolution=merge-duplicates',
+      },
+      body: JSON.stringify({
+        id: userId,
+        username: resolvedUsername,
+        display_name: resolvedDisplay,
+        phone_number: resolvedPhone,
+        is_public: true,
+        trust_score: 0,
+        updated_at: new Date().toISOString(),
+      }),
+    });
+  }
+
+  return {
+    cloudUserId: userId,
+    accessToken: token,
+    email: resolvedEmail,
+    username: resolvedUsername,
+    displayName: resolvedDisplay,
+    phoneNumber: resolvedPhone,
+    paymentQrUri: remoteProfile?.payment_qr_uri ?? null,
+    avatarUrl: remoteProfile?.avatar_url ?? null,
+    bio: remoteProfile?.bio ?? null,
+    isPublic: remoteProfile ? remoteProfile.is_public : true,
+  };
+}
+
+export async function pushProfileChangesToCloud(localUser: UserAccount): Promise<void> {
+  const cfg = await getSupabaseConfig();
+  if (!cfg.url || !cfg.anonKey || !cfg.cloudUserId) return;
+  const token = await getSetting(SUPABASE_TOKEN_KEY);
+  if (!token) return;
+  await pushProfileToCloud(cfg.url, cfg.anonKey, token, cfg.cloudUserId, localUser);
+}
+
 export async function signInCloudAccount(params: {
   email: string;
   password: string;

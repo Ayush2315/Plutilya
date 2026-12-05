@@ -1,9 +1,9 @@
 /**
- * Pure-TS Trust Score (Credit Report) & Immutable Balance calculator.
- * Zero React Native / SQLite dependencies so it is 100% unit-testable.
+ * Plutilya Trust Index (0–100) & Immutable Balance calculator.
+ * Starts at 0 ("No Record") when there is zero ledger history — never copies a 300–900 credit score.
  */
 
-export type TrustTone = 'mint' | 'yellow' | 'warning' | 'danger';
+export type TrustTone = 'muted' | 'mint' | 'yellow' | 'warning' | 'danger';
 
 export interface TrustInput {
   totalLent: number;
@@ -23,12 +23,67 @@ export interface TrustFactor {
 }
 
 export interface TrustReport {
-  score: number; // 300 - 900
-  grade: 'A+' | 'A' | 'B' | 'C' | 'D';
+  score: number; // 0 - 100
+  hasRecord: boolean;
+  grade: '—' | 'S' | 'A' | 'B' | 'C' | 'D';
   label: string;
   tone: TrustTone;
   summary: string;
   factors: TrustFactor[];
+}
+
+export function trustTierFromScore(score: number, hasRecord: boolean): {
+  grade: TrustReport['grade'];
+  label: string;
+  tone: TrustTone;
+  summary: string;
+} {
+  if (!hasRecord) {
+    return {
+      grade: '—',
+      label: 'No Record',
+      tone: 'muted',
+      summary: 'No splits or settlements yet. Score starts at 0 and builds as you use Plutilya.',
+    };
+  }
+  if (score >= 85) {
+    return {
+      grade: 'S',
+      label: 'Gold Partner',
+      tone: 'mint',
+      summary: 'Generous creditor with fast, zero-reminder settlements.',
+    };
+  }
+  if (score >= 65) {
+    return {
+      grade: 'A',
+      label: 'Reliable',
+      tone: 'mint',
+      summary: 'Consistent settlement history and positive ledger contribution.',
+    };
+  }
+  if (score >= 40) {
+    return {
+      grade: 'B',
+      label: 'Building',
+      tone: 'yellow',
+      summary: 'Active ledger standing — clearing dues quickly boosts this further.',
+    };
+  }
+  if (score >= 15) {
+    return {
+      grade: 'C',
+      label: 'Delayed',
+      tone: 'warning',
+      summary: 'Pending dues, delays, or reminder nudges are lowering this index.',
+    };
+  }
+  return {
+    grade: 'D',
+    label: 'High Friction',
+    tone: 'danger',
+    summary: 'Repeated reminders or overdue balances — clear dues before splitting more.',
+  };
 }
 
 export function calculateTrustReport(input: TrustInput): TrustReport {
@@ -41,71 +96,60 @@ export function calculateTrustReport(input: TrustInput): TrustReport {
   const reminders = Math.max(0, input.reminderCount);
   const overdue = Math.max(0, input.overdueDays ?? 0);
 
-  let score = 650;
+  const hasRecord = lent > 0 || borrowed > 0 || settled > 0 || reminders > 0;
 
-  // 1. Lending generosity & net creditor standing (up to +140)
+  if (!hasRecord) {
+    const tier = trustTierFromScore(0, false);
+    return {
+      score: 0,
+      hasRecord: false,
+      ...tier,
+      factors: [
+        { label: 'Lending Share', value: 'No record', impact: 'neutral' },
+        { label: 'Settle Speed', value: '—', impact: 'neutral' },
+        { label: 'Reminders Needed', value: '0', impact: 'neutral' },
+        { label: 'Cleared Splits', value: '0', impact: 'neutral' },
+      ],
+    };
+  }
+
+  // Starts from 0 and earns points strictly from verified peer ledger behavior (0–100)
+  let score = 0;
+
+  // 1. Cleared splits track record (up to +40 pts)
+  score += Math.min(40, settled * 10);
+
+  // 2. Lending vs borrowing share & net creditor support (up to +35 pts)
   const totalVol = lent + borrowed;
-  const lendRatio = totalVol > 0 ? lent / totalVol : 0.5;
-  const lendBoost =
-    totalVol > 0 ? Math.round((lendRatio - 0.35) * 180) : 0; // -63 to +117
-  score += Math.max(-70, Math.min(130, lendBoost));
-
-  if (owedToMe > iOwe && owedToMe >= 500) {
-    score += Math.min(35, Math.round(owedToMe / 500) * 5);
+  const lendRatio = totalVol > 0 ? lent / totalVol : 0;
+  if (totalVol > 0) {
+    score += Math.round(lendRatio * 25);
+  }
+  if (owedToMe > iOwe && owedToMe >= 200) {
+    score += Math.min(10, Math.round(owedToMe / 500) * 2);
   }
 
-  // 2. Settlement track record & speed (up to +110)
-  score += Math.min(60, settled * 10);
+  // 3. Settlement speed bonus (up to +25 pts) or slow penalty
   if (settled > 0) {
-    if (avgDays <= 1.5) score += 50;
-    else if (avgDays <= 3) score += 25;
-    else if (avgDays > 7) score -= Math.min(80, Math.round((avgDays - 7) * 6));
+    if (avgDays <= 1.5) score += 25;
+    else if (avgDays <= 3) score += 18;
+    else if (avgDays <= 7) score += 8;
+    else score -= Math.min(20, Math.round((avgDays - 7) * 2));
   }
 
-  // 3. Reminder & overdue penalties
+  // 4. Reminder & overdue friction penalties
   if (reminders > 0) {
-    score -= Math.min(140, reminders * 25);
+    score -= reminders * 12;
   }
   if (iOwe > 0 && overdue > 3) {
-    score -= Math.min(110, Math.round((overdue - 3) * 8));
+    score -= Math.min(25, Math.round((overdue - 3) * 2.5));
   }
   if (iOwe > owedToMe * 1.5 && iOwe >= 500) {
-    score -= Math.min(55, Math.round((iOwe - owedToMe) / 400) * 6);
+    score -= Math.min(15, Math.round((iOwe - owedToMe) / 500) * 3);
   }
 
-  const clamped = Math.max(300, Math.min(900, Math.round(score)));
-
-  let grade: TrustReport['grade'] = 'B';
-  let label = 'Fair Standing';
-  let tone: TrustTone = 'yellow';
-  let summary = 'Balanced ledger with steady settlement history.';
-
-  if (clamped >= 800) {
-    grade = 'A+';
-    label = 'Apex Creditor';
-    tone = 'mint';
-    summary = 'Generous lender with fast, zero-drama settlements.';
-  } else if (clamped >= 700) {
-    grade = 'A';
-    label = 'Trusted';
-    tone = 'mint';
-    summary = 'Favorable credit standing — reliable to split and lend with.';
-  } else if (clamped >= 600) {
-    grade = 'B';
-    label = 'Fair Standing';
-    tone = 'yellow';
-    summary = 'Mostly on time; keep clearing dues promptly to reach A-tier.';
-  } else if (clamped >= 480) {
-    grade = 'C';
-    label = 'Slow Settler';
-    tone = 'warning';
-    summary = 'Pending dues or reminder delays are pulling down this rating.';
-  } else {
-    grade = 'D';
-    label = 'High Risk';
-    tone = 'danger';
-    summary = 'Frequent reminders and overdue balances — settle up before borrowing more.';
-  }
+  const clamped = Math.max(0, Math.min(100, Math.round(score)));
+  const tier = trustTierFromScore(clamped, true);
 
   const factors: TrustFactor[] = [
     {
@@ -114,7 +158,7 @@ export function calculateTrustReport(input: TrustInput): TrustReport {
       impact: lendRatio >= 0.55 ? 'positive' : lendRatio < 0.35 ? 'negative' : 'neutral',
     },
     {
-      label: 'Avg Settle Speed',
+      label: 'Settle Speed',
       value: settled > 0 ? `${avgDays.toFixed(1)} days` : '—',
       impact:
         settled === 0 ? 'neutral' : avgDays <= 3 ? 'positive' : avgDays > 7 ? 'negative' : 'neutral',
@@ -122,16 +166,16 @@ export function calculateTrustReport(input: TrustInput): TrustReport {
     {
       label: 'Reminders Needed',
       value: `${reminders} nudge${reminders === 1 ? '' : 's'}`,
-      impact: reminders === 0 ? 'positive' : reminders >= 3 ? 'negative' : 'neutral',
+      impact: reminders === 0 ? 'positive' : reminders >= 2 ? 'negative' : 'neutral',
     },
     {
       label: 'Cleared Splits',
       value: `${settled}`,
-      impact: settled >= 3 ? 'positive' : 'neutral',
+      impact: settled >= 2 ? 'positive' : 'neutral',
     },
   ];
 
-  return { score: clamped, grade, label, tone, summary, factors };
+  return { score: clamped, hasRecord: true, ...tier, factors };
 }
 
 export interface SplitBalanceItem {

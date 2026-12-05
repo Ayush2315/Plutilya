@@ -139,6 +139,8 @@ export async function initDatabase(): Promise<SQLite.SQLiteDatabase> {
   await ensureColumn(db, 'users', 'payment_qr_uri', 'TEXT');
   await ensureColumn(db, 'users', 'bio', 'TEXT');
   await ensureColumn(db, 'users', 'is_public', 'INTEGER NOT NULL DEFAULT 1');
+  await ensureColumn(db, 'users', 'email_verified', 'INTEGER NOT NULL DEFAULT 1');
+  await ensureColumn(db, 'users', 'cloud_user_id', 'TEXT');
   await ensureColumn(db, 'item_splits', 'direction', "TEXT NOT NULL DEFAULT 'owed_to_me'");
   await ensureColumn(db, 'item_splits', 'created_at', 'TEXT');
   await ensureColumn(db, 'item_splits', 'settled_at', 'TEXT');
