@@ -1,4 +1,6 @@
 import { Platform } from 'react-native';
+import * as Linking from 'expo-linking';
+import * as WebBrowser from 'expo-web-browser';
 
 export interface GoogleProfilePayload {
   email: string;
@@ -6,6 +8,7 @@ export interface GoogleProfilePayload {
   displayName: string;
   avatarUrl: string | null;
   supabaseAccessToken?: string;
+  supabaseRefreshToken?: string;
   supabaseUserId?: string;
 }
 
@@ -16,11 +19,37 @@ export type GoogleOAuthResult =
   | { status: 'cancelled' }
   | { status: 'error'; message: string };
 
+/** Parse access_token, refresh_token, or error from a callback URL fragment/query. */
+export function parseOAuthCallbackUrl(rawUrl: string): {
+  accessToken: string | null;
+  refreshToken: string | null;
+  error: string | null;
+} {
+  const hashIdx = rawUrl.indexOf('#');
+  const queryIdx = rawUrl.indexOf('?');
+  const params = new URLSearchParams();
+  if (queryIdx !== -1) {
+    const qEnd = hashIdx !== -1 && hashIdx > queryIdx ? hashIdx : rawUrl.length;
+    const qp = new URLSearchParams(rawUrl.slice(queryIdx + 1, qEnd));
+    qp.forEach((v, k) => params.set(k, v));
+  }
+  if (hashIdx !== -1) {
+    const hp = new URLSearchParams(rawUrl.slice(hashIdx + 1));
+    hp.forEach((v, k) => params.set(k, v));
+  }
+  return {
+    accessToken: params.get('access_token'),
+    refreshToken: params.get('refresh_token'),
+    error: params.get('error_description') || params.get('error'),
+  };
+}
+
 /** Exchange a Supabase OAuth access_token for the verified user profile. */
 export async function fetchSupabaseOAuthUser(
   sbUrl: string,
   sbKey: string,
   accessToken: string,
+  refreshToken?: string | null,
 ): Promise<GoogleProfilePayload> {
   const userResp = await fetch(`${sbUrl}/auth/v1/user`, {
     headers: {
@@ -57,6 +86,7 @@ export async function fetchSupabaseOAuthUser(
       userData.user_metadata?.picture ||
       null,
     supabaseAccessToken: accessToken,
+    supabaseRefreshToken: refreshToken ?? undefined,
     supabaseUserId: userData.id,
   };
 }
@@ -79,10 +109,10 @@ export function startGoogleOAuth(options: {
   const sbKey = (options.supabaseAnonKey ?? '').trim();
 
   if (Platform.OS !== 'web' || typeof window === 'undefined') {
-    return Promise.resolve({
-      status: 'error',
-      message:
-        'Google OAuth is currently supported on Web. Configure deep-link redirect for native builds.',
+    return runNativeSupabaseGoogleOAuth({
+      sbUrl,
+      sbKey,
+      supabaseGoogleEnabled: options.supabaseGoogleEnabled,
     });
   }
 
@@ -143,8 +173,11 @@ export function startGoogleOAuth(options: {
         redirect_to: redirectUri,
       }).toString();
 
-    return runPopupOrRedirect(authorizeUrl, redirectUri, (accessToken) =>
-      fetchSupabaseOAuthUser(sbUrl, sbKey, accessToken),
+    return runPopupOrRedirect(
+      authorizeUrl,
+      redirectUri,
+      (accessToken, refreshToken) =>
+        fetchSupabaseOAuthUser(sbUrl, sbKey, accessToken, refreshToken),
     );
   }
 
@@ -154,10 +187,76 @@ export function startGoogleOAuth(options: {
   });
 }
 
+async function runNativeSupabaseGoogleOAuth(params: {
+  sbUrl: string;
+  sbKey: string;
+  supabaseGoogleEnabled?: boolean | null;
+}): Promise<GoogleOAuthResult> {
+  if (!params.sbUrl || !params.sbKey) {
+    return {
+      status: 'needs_config',
+      reason: 'Supabase URL and Publishable Key are required for mobile Google Sign-In.',
+    };
+  }
+  if (params.supabaseGoogleEnabled === false) {
+    return {
+      status: 'needs_config',
+      reason:
+        'Google Sign-In is disabled in your Supabase Auth settings. Enable Google in Supabase (Authentication -> Providers -> Google).',
+    };
+  }
+
+  const redirectUri = Linking.createURL('auth-callback');
+  const authorizeUrl =
+    `${params.sbUrl}/auth/v1/authorize?` +
+    new URLSearchParams({
+      provider: 'google',
+      redirect_to: redirectUri,
+    }).toString();
+
+  try {
+    const result = await WebBrowser.openAuthSessionAsync(authorizeUrl, redirectUri);
+    if (result.type === 'cancel' || result.type === 'dismiss') {
+      return { status: 'cancelled' };
+    }
+    if (result.type !== 'success' || !result.url) {
+      return {
+        status: 'error',
+        message: 'Google Sign-In did not return a session URL.',
+      };
+    }
+
+    const parsed = parseOAuthCallbackUrl(result.url);
+    if (parsed.error) {
+      return { status: 'error', message: `Google sign-in error: ${parsed.error}` };
+    }
+    if (!parsed.accessToken) {
+      return {
+        status: 'error',
+        message:
+          'Google Sign-In returned without an access token. Ensure plutilya://** is listed in Supabase Redirect URLs.',
+      };
+    }
+
+    const profile = await fetchSupabaseOAuthUser(
+      params.sbUrl,
+      params.sbKey,
+      parsed.accessToken,
+      parsed.refreshToken,
+    );
+    return { status: 'success', profile };
+  } catch (err) {
+    return {
+      status: 'error',
+      message: err instanceof Error ? err.message : 'Mobile Google sign-in failed.',
+    };
+  }
+}
+
 function runPopupOrRedirect(
   authUrl: string,
   redirectUri: string,
-  fetchProfile: (accessToken: string) => Promise<GoogleProfilePayload>,
+  fetchProfile: (accessToken: string, refreshToken?: string | null) => Promise<GoogleProfilePayload>,
 ): Promise<GoogleOAuthResult> {
   const width = 480;
   const height = 620;
@@ -207,10 +306,11 @@ function runPopupOrRedirect(
             return;
           }
           const accessToken = hashParams.get('access_token');
+          const refreshToken = hashParams.get('refresh_token');
           if (accessToken) {
             clearInterval(timer);
             try {
-              const profile = await fetchProfile(accessToken);
+              const profile = await fetchProfile(accessToken, refreshToken);
               finish({ status: 'success', profile });
             } catch (err) {
               finish({

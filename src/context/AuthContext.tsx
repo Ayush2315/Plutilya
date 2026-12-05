@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from 'react';
 import { Platform } from 'react-native';
+import * as Linking from 'expo-linking';
 import {
   getAuthSessionState,
   GOOGLE_CLIENT_ID_KEY,
@@ -26,6 +27,7 @@ import {
 import { setSetting } from '../db/settingsRepo';
 import {
   fetchSupabaseOAuthUser,
+  parseOAuthCallbackUrl,
   startGoogleOAuth,
 } from '../services/googleAuth';
 import {
@@ -34,6 +36,8 @@ import {
   pushProfileChangesToCloud,
   resendCloudConfirmation,
   saveCloudTokens,
+  scheduleBackgroundSync,
+  setActiveSyncUser,
   signInCloudAuth,
   signOutCloudAccount,
   signUpCloudAuth,
@@ -107,6 +111,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       getSupabaseConfig(),
     ]);
     setUser(session.user);
+    setActiveSyncUser(session.user);
     setIsGuest(session.isGuest);
     setGoogleClientId(session.googleClientId);
     setSbUrlCached(sbCfg.url);
@@ -129,52 +134,76 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    // Handle OAuth / email-confirm redirect hash (#access_token=...) on Web
+    const consumeOAuthUrl = async (rawUrl: string) => {
+      if (!rawUrl || !rawUrl.includes('access_token=')) return;
+      const parsed = parseOAuthCallbackUrl(rawUrl);
+      const sbCfg = await getSupabaseConfig();
+      if (!parsed.accessToken || !sbCfg.url || !sbCfg.anonKey) return;
+      try {
+        const prof = await fetchSupabaseOAuthUser(
+          sbCfg.url,
+          sbCfg.anonKey,
+          parsed.accessToken,
+          parsed.refreshToken,
+        );
+        if (prof.supabaseUserId) {
+          await saveCloudTokens(
+            parsed.accessToken,
+            prof.supabaseUserId,
+            parsed.refreshToken,
+          );
+        }
+        const upserted = await upsertGoogleUser({
+          email: prof.email,
+          googleSub: prof.googleSub,
+          displayName: prof.displayName,
+          avatarUrl: prof.avatarUrl,
+        });
+        if (prof.supabaseUserId) {
+          await pushProfileChangesToCloud({
+            ...upserted.user,
+            cloud_user_id: prof.supabaseUserId,
+          }).catch(() => {});
+          scheduleBackgroundSync(
+            { ...upserted.user, cloud_user_id: prof.supabaseUserId },
+            400,
+          );
+        }
+      } catch {
+        // Fall through cleanly
+      }
+    };
+
+    // Handle OAuth / email-confirm redirect URL on Web & Native deep links
     const bootstrap = async () => {
       if (
         Platform.OS === 'web' &&
         typeof window !== 'undefined' &&
         window.location.hash.includes('access_token=')
       ) {
-        const hashParams = new URLSearchParams(window.location.hash.slice(1));
-        const accessToken = hashParams.get('access_token');
-        const sbCfg = await getSupabaseConfig();
-        if (accessToken && sbCfg.url && sbCfg.anonKey) {
-          try {
-            const prof = await fetchSupabaseOAuthUser(
-              sbCfg.url,
-              sbCfg.anonKey,
-              accessToken,
-            );
-            if (prof.supabaseUserId) {
-              await saveCloudTokens(accessToken, prof.supabaseUserId);
-            }
-            const upserted = await upsertGoogleUser({
-              email: prof.email,
-              googleSub: prof.googleSub,
-              displayName: prof.displayName,
-              avatarUrl: prof.avatarUrl,
-            });
-            if (prof.supabaseUserId) {
-              await pushProfileChangesToCloud({
-                ...upserted.user,
-                cloud_user_id: prof.supabaseUserId,
-              }).catch(() => {});
-            }
-          } catch {
-            // Fall through cleanly
-          } finally {
-            window.history.replaceState(
-              null,
-              '',
-              window.location.pathname + window.location.search,
-            );
-          }
+        await consumeOAuthUrl(window.location.href);
+        window.history.replaceState(
+          null,
+          '',
+          window.location.pathname + window.location.search,
+        );
+      } else if (Platform.OS !== 'web') {
+        const initialUrl = await Linking.getInitialURL().catch(() => null);
+        if (initialUrl) {
+          await consumeOAuthUrl(initialUrl);
         }
       }
       await refreshAccounts();
     };
     void bootstrap();
+
+    if (Platform.OS !== 'web') {
+      const sub = Linking.addEventListener('url', ({ url }) => {
+        void consumeOAuthUrl(url).then(() => refreshAccounts());
+      });
+      return () => sub.remove();
+    }
+    return undefined;
   }, [refreshAccounts]);
 
   const checkUsernameAvailable = useCallback(
@@ -257,6 +286,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
         await pushProfileChangesToCloud(localAcc);
         await refreshAccounts();
+        scheduleBackgroundSync(localAcc, 400);
         return { status: 'signed_in', user: localAcc };
       }
 
@@ -297,6 +327,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           authProvider: 'email',
         });
         await refreshAccounts();
+        scheduleBackgroundSync(acc, 400);
         return acc;
       }
 
@@ -334,6 +365,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       await saveCloudTokens(
         res.profile.supabaseAccessToken,
         res.profile.supabaseUserId,
+        res.profile.supabaseRefreshToken,
       );
     }
 
@@ -349,6 +381,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         ...upserted.user,
         cloud_user_id: res.profile.supabaseUserId,
       });
+      scheduleBackgroundSync(
+        { ...upserted.user, cloud_user_id: res.profile.supabaseUserId },
+        400,
+      );
     }
 
     await refreshAccounts();

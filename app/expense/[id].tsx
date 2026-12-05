@@ -182,9 +182,13 @@ export default function ExpenseDetailScreen() {
     : expense.paid_by_friend_id
       ? friends.find((f) => f.id === expense.paid_by_friend_id)?.name ?? 'Friend'
       : 'Me (You Paid)';
+  const isRemoteReceived =
+    Boolean(expense.remote_creator_id) &&
+    (!user?.cloud_user_id || expense.remote_creator_id !== user.cloud_user_id);
   const isOwner =
-    expense.created_by_user_id == null ||
-    user?.id === expense.created_by_user_id;
+    !isRemoteReceived &&
+    (expense.created_by_user_id == null ||
+      user?.id === expense.created_by_user_id);
   const actingAsCreator = isOwner && !viewAsParticipant;
 
   return (

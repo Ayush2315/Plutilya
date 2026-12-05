@@ -1,12 +1,13 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { View, Text, StyleSheet, ActivityIndicator, Platform } from 'react-native';
+import { View, Text, StyleSheet, ActivityIndicator, Platform, AppState } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as SQLite from 'expo-sqlite';
 import { initDatabase } from '../src/db/schema';
-import { isSecondaryTabDb } from '../src/db/dbClient';
+import { isSecondaryTabDb, onLedgerChanged } from '../src/db/dbClient';
 import { initAutoCapture } from '../src/services/autoCapture';
+import { scheduleBackgroundSync } from '../src/services/supabaseSync';
 import { ThemeProvider, useTheme, useThemedStyles } from '../src/context/ThemeContext';
 import { AuthProvider, useAuth } from '../src/context/AuthContext';
 import { ViceFeedbackProvider } from '../src/context/ViceFeedbackContext';
@@ -42,7 +43,7 @@ function DesktopFrame({ children }: { children: ReactNode }) {
 
 function RootShell() {
   const { theme, isDark } = useTheme();
-  const { ready: authReady, needsAuthGate } = useAuth();
+  const { ready: authReady, needsAuthGate, user } = useAuth();
   const styles = useThemedStyles(createStyles);
   const [db, setDb] = useState<SQLite.SQLiteDatabase | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -69,6 +70,27 @@ function RootShell() {
       mounted = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (!db || !authReady || !user) return;
+    scheduleBackgroundSync(user, 600);
+    const unsubLedger = onLedgerChanged(() => {
+      scheduleBackgroundSync(user, 1400);
+    });
+    const appSub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        scheduleBackgroundSync(user, 500);
+      }
+    });
+    const poll = setInterval(() => {
+      scheduleBackgroundSync(user, 100);
+    }, 45000);
+    return () => {
+      unsubLedger();
+      appSub.remove();
+      clearInterval(poll);
+    };
+  }, [authReady, db, user]);
 
   if (error) {
     return (

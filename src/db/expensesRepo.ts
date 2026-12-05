@@ -1,5 +1,5 @@
 import type * as SQLite from 'expo-sqlite';
-import { openPlutilyaDb } from './dbClient';
+import { notifyLedgerChanged, openPlutilyaDb } from './dbClient';
 import type { Expense, ExpensePaymentState, ExpenseSource } from '../types/models';
 
 /** Lazily resolved handle — shared per-tab connection from dbClient.ts. */
@@ -58,6 +58,7 @@ export async function addExpense(input: AddExpenseInput): Promise<number> {
       input.is_immutable ? 1 : 0,
     ],
   );
+  notifyLedgerChanged();
   return result.lastInsertRowId;
 }
 
@@ -68,22 +69,28 @@ export async function markExpenseAsPaid(
   actingUserId?: number | null,
 ): Promise<void> {
   const db = await getDb();
-  const rows = await db.getAllAsync<{ created_by_user_id: number | null }>(
-    `SELECT created_by_user_id FROM expenses WHERE id = ?`,
+  const rows = await db.getAllAsync<{
+    created_by_user_id: number | null;
+    remote_creator_id: string | null;
+  }>(
+    `SELECT created_by_user_id, remote_creator_id FROM expenses WHERE id = ?`,
     [expenseId],
   );
   const exp = rows[0];
   if (
     exp &&
-    exp.created_by_user_id != null &&
-    actingUserId !== exp.created_by_user_id
+    (exp.remote_creator_id != null ||
+      (exp.created_by_user_id != null && actingUserId !== exp.created_by_user_id))
   ) {
     throw new Error('Only the spend creator can mark this spend as paid.');
   }
   await db.runAsync(
-    `UPDATE expenses SET payment_state = 'paid', paid_by_friend_id = ? WHERE id = ?`,
+    `UPDATE expenses
+     SET payment_state = 'paid', paid_by_friend_id = ?, synced_at = NULL
+     WHERE id = ?`,
     [paidByFriendId, expenseId],
   );
+  notifyLedgerChanged();
 }
 
 /**

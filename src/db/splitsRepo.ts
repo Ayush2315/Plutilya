@@ -1,5 +1,5 @@
 import type * as SQLite from 'expo-sqlite';
-import { openPlutilyaDb } from './dbClient';
+import { notifyLedgerChanged, openPlutilyaDb } from './dbClient';
 import type { Friend, SplitDirection, SplitSettlementStatus } from '../types/models';
 import type { ParticipantResult, SplitAssignments } from '../services/splitEngine';
 import {
@@ -155,6 +155,7 @@ export async function saveExpenseSplits(
       [s.expense_item_id, s.friend_id, s.share_quantity, roundedAmount, direction],
     );
   }
+  notifyLedgerChanged();
 }
 
 export async function getSplitsByExpenseId(
@@ -284,15 +285,18 @@ export async function toggleFriendExpenseSettled(
   actingUserId?: number | null,
 ): Promise<{ createdAt: string | null }> {
   const db = await getDb();
-  const expRows = await db.getAllAsync<{ created_by_user_id: number | null }>(
-    `SELECT created_by_user_id FROM expenses WHERE id = ?`,
+  const expRows = await db.getAllAsync<{
+    created_by_user_id: number | null;
+    remote_creator_id: string | null;
+  }>(
+    `SELECT created_by_user_id, remote_creator_id FROM expenses WHERE id = ?`,
     [expenseId],
   );
   const exp = expRows[0];
   if (
     exp &&
-    exp.created_by_user_id != null &&
-    actingUserId !== exp.created_by_user_id
+    (exp.remote_creator_id != null ||
+      (exp.created_by_user_id != null && actingUserId !== exp.created_by_user_id))
   ) {
     throw new Error('Only the spend creator can directly mark this split as paid.');
   }
@@ -320,6 +324,7 @@ export async function toggleFriendExpenseSettled(
        AND expense_item_id IN (SELECT id FROM expense_items WHERE expense_id = ?)`,
     [settled ? 1 : 0, settled ? 1 : 0, settled ? 1 : 0, friendId, expenseId],
   );
+  notifyLedgerChanged();
   return { createdAt };
 }
 
@@ -347,6 +352,7 @@ export async function claimFriendSplitPaid(
        AND expense_item_id IN (SELECT id FROM expense_items WHERE expense_id = ?)`,
     [claimedByLabel ?? null, friendId, expenseId],
   );
+  notifyLedgerChanged();
 }
 
 /** Creator approves or declines a participant's "mark yourself as paid" claim. */

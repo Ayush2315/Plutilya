@@ -21,6 +21,7 @@ export interface Expense {
   payment_state?: ExpensePaymentState;
   created_by_user_id?: number | null;
   is_immutable?: boolean | number;
+  remote_creator_id?: string | null;
 }
 
 // ─── Expense Items (line items on a receipt) ─────────────────────────
@@ -37,6 +38,8 @@ export interface Friend {
   id: number;
   name: string;
   phone_number: string | null;
+  username?: string | null;
+  cloud_user_id?: string | null;
   payment_qr_uri?: string | null;
   avatar_url?: string | null;
   bio?: string | null;

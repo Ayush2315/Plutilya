@@ -1,5 +1,5 @@
 import type * as SQLite from 'expo-sqlite';
-import { openPlutilyaDb } from './dbClient';
+import { notifyLedgerChanged, openPlutilyaDb } from './dbClient';
 import type { Expense, ExpenseItem, ExpensePaymentState, ExpenseSource } from '../types/models';
 import type { AddExpenseInput } from './expensesRepo';
 import type { ItemSuggestion } from '../constants/itemCatalog';
@@ -50,6 +50,7 @@ export async function saveExpenseWithItems(
     );
   }
 
+  notifyLedgerChanged();
   return expenseId;
 }
 

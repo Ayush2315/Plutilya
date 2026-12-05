@@ -346,3 +346,24 @@ export function openPlutilyaDb(): Promise<SQLite.SQLiteDatabase> {
 
   return _dbPromise;
 }
+
+const _ledgerListeners = new Set<() => void>();
+
+/** Subscribe to local expense/split mutations for background cloud sync. */
+export function onLedgerChanged(cb: () => void): () => void {
+  _ledgerListeners.add(cb);
+  return () => {
+    _ledgerListeners.delete(cb);
+  };
+}
+
+/** Notify subscribers (debounced cloud auto-sync) after a local mutation. */
+export function notifyLedgerChanged(): void {
+  for (const cb of _ledgerListeners) {
+    try {
+      cb();
+    } catch {
+      // ignore listener errors
+    }
+  }
+}

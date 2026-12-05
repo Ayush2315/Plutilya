@@ -21,6 +21,7 @@ import {
   Trash2,
   Check,
   ChevronRight,
+  Search,
   Wallet,
   X,
 } from 'lucide-react-native';
@@ -51,6 +52,11 @@ import { useViceFeedback } from '../../src/context/ViceFeedbackContext';
 import { confirmAction, showNotice } from '../../src/utils/dialogs';
 import { sanitizePhoneNumber, sanitizeText } from '../../src/utils/authValidation';
 import { shareText } from '../../src/utils/shareText';
+import {
+  fetchRemoteProfileByUsername,
+  searchRemoteProfiles,
+  type RemoteProfileRecord,
+} from '../../src/services/supabaseSync';
 import type { Friend } from '../../src/types/models';
 import { useTheme, useThemedStyles } from '../../src/context/ThemeContext';
 import { GLASS_BLUR, hardShadow, MONO_FONT, TABULAR_NUMS, formatINR, type AppTheme } from '../../src/theme/theme';
@@ -109,6 +115,10 @@ export default function GroupsScreen() {
   const [showFriendModal, setShowFriendModal] = useState(false);
   const [friendName, setFriendName] = useState('');
   const [friendPhone, setFriendPhone] = useState('');
+  const [friendHandleQuery, setFriendHandleQuery] = useState('');
+  const [cloudResults, setCloudResults] = useState<RemoteProfileRecord[]>([]);
+  const [searchingCloud, setSearchingCloud] = useState(false);
+  const [pickedCloudProfile, setPickedCloudProfile] = useState<RemoteProfileRecord | null>(null);
 
   const [showGroupModal, setShowGroupModal] = useState(false);
   const [groupName, setGroupName] = useState('');
@@ -148,16 +158,59 @@ export default function GroupsScreen() {
     }, [loadData]),
   );
 
-  async function handleAddFriend() {
-    const cleanName = sanitizeText(friendName, 40);
-    if (!cleanName) {
-      showNotice('Required', 'Enter a friend name.');
+  async function handleSearchCloudFriend() {
+    const q = friendHandleQuery.trim().replace(/^@+/, '');
+    if (!q) {
+      setCloudResults([]);
       return;
     }
-    const cleanPhone = sanitizePhoneNumber(friendPhone);
-    await addFriend(cleanName, cleanPhone || undefined);
+    setSearchingCloud(true);
+    try {
+      const exact = await fetchRemoteProfileByUsername(q);
+      const list = await searchRemoteProfiles(q);
+      const merged = exact
+        ? [exact, ...list.filter((r) => r.id !== exact.id)]
+        : list;
+      setCloudResults(merged);
+      if (merged.length === 0) {
+        showNotice('No Account Found', `No Plutilya user matched "@${q}". You can still add them locally.`);
+      }
+    } catch {
+      showNotice('Lookup Unavailable', 'Could not reach Supabase right now.');
+    } finally {
+      setSearchingCloud(false);
+    }
+  }
+
+  async function handleAddFriend() {
+    let cleanName = sanitizeText(friendName, 40);
+    if (!cleanName && pickedCloudProfile) {
+      cleanName = pickedCloudProfile.display_name || `@${pickedCloudProfile.username}`;
+    }
+    if (!cleanName) {
+      showNotice('Required', 'Enter a friend name or pick a @username.');
+      return;
+    }
+    const cleanPhone = sanitizePhoneNumber(friendPhone || pickedCloudProfile?.phone_number || '');
+    await addFriend(
+      cleanName,
+      cleanPhone || undefined,
+      pickedCloudProfile
+        ? {
+            username: pickedCloudProfile.username,
+            cloud_user_id: pickedCloudProfile.id,
+            payment_qr_uri: pickedCloudProfile.payment_qr_uri,
+            avatar_url: pickedCloudProfile.avatar_url,
+            bio: pickedCloudProfile.bio,
+            is_public: pickedCloudProfile.is_public,
+          }
+        : undefined,
+    );
     setFriendName('');
     setFriendPhone('');
+    setFriendHandleQuery('');
+    setCloudResults([]);
+    setPickedCloudProfile(null);
     setShowFriendModal(false);
     loadData();
   }
@@ -392,6 +445,9 @@ export default function GroupsScreen() {
                     onCtaPress={() => {
                       setFriendName('');
                       setFriendPhone('');
+                      setFriendHandleQuery('');
+                      setCloudResults([]);
+                      setPickedCloudProfile(null);
                       setShowFriendModal(true);
                     }}
                   />
@@ -419,7 +475,10 @@ export default function GroupsScreen() {
                         <ViceGlassCard style={styles.card}>
                           <AvatarBadge name={item.name} size={42} />
                           <View style={styles.cardBody}>
-                            <Text style={styles.cardTitle}>{item.name}</Text>
+                            <Text style={styles.cardTitle}>
+                              {item.name}
+                              {item.username ? ` · @${item.username}` : ''}
+                            </Text>
                             <Text style={styles.cardSub}>
                               {(() => {
                                 const immNet =
@@ -480,6 +539,9 @@ export default function GroupsScreen() {
                   onPress={() => {
                     setFriendName('');
                     setFriendPhone('');
+                    setFriendHandleQuery('');
+                    setCloudResults([]);
+                    setPickedCloudProfile(null);
                     setShowFriendModal(true);
                   }}
                 >
@@ -616,6 +678,68 @@ export default function GroupsScreen() {
           >
             <View style={styles.modalSheet}>
               <Text style={styles.modalTitle}>Add Friend</Text>
+
+              <Text style={styles.inputLabel}>FIND PLUTILYA @USERNAME (FOR CLOUD SYNC)</Text>
+              <View style={styles.cloudSearchRow}>
+                <TextInput
+                  style={[styles.input, { flex: 1 }]}
+                  placeholder="e.g. @rahul_dev"
+                  placeholderTextColor={THEME.textMuted}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  value={friendHandleQuery}
+                  onChangeText={(txt) => {
+                    setFriendHandleQuery(txt);
+                    if (pickedCloudProfile) setPickedCloudProfile(null);
+                  }}
+                />
+                <TouchableOpacity
+                  style={styles.findCloudBtn}
+                  onPress={() => void handleSearchCloudFriend()}
+                  disabled={searchingCloud}
+                >
+                  <Search size={14} color={THEME.yellowInk} />
+                  <Text style={styles.findCloudBtnText}>
+                    {searchingCloud ? '...' : 'Find'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+
+              {cloudResults.length > 0 ? (
+                <ScrollView style={styles.cloudResultsBox}>
+                  {cloudResults.map((p) => {
+                    const picked = pickedCloudProfile?.id === p.id;
+                    return (
+                      <TouchableOpacity
+                        key={p.id}
+                        style={[
+                          styles.cloudResultRow,
+                          picked && styles.cloudResultRowActive,
+                        ]}
+                        onPress={() => {
+                          setPickedCloudProfile(p);
+                          setFriendName(p.display_name || `@${p.username}`);
+                          if (p.phone_number) setFriendPhone(p.phone_number);
+                        }}
+                      >
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.cloudResultName}>
+                            {p.display_name || `@${p.username}`}
+                          </Text>
+                          <Text style={styles.cloudResultHandle}>
+                            @{p.username} · Trust {p.trust_score ?? 0}/100
+                          </Text>
+                        </View>
+                        {picked ? (
+                          <Check size={16} color={THEME.mint} />
+                        ) : (
+                          <Text style={styles.linkText}>Link</Text>
+                        )}
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+              ) : null}
 
               <Text style={styles.inputLabel}>NAME *</Text>
               <TextInput
@@ -1107,4 +1231,37 @@ const createStyles = (THEME: AppTheme) =>
     borderColor: THEME.ctaBorder,
   },
   saveBtnText: { color: THEME.yellowInk, fontSize: 14, fontWeight: '900' },
+  cloudSearchRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
+  findCloudBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: THEME.yellow,
+    borderRadius: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderWidth: 1.5,
+    borderColor: THEME.ctaBorder,
+  },
+  findCloudBtnText: { color: THEME.yellowInk, fontSize: 13, fontWeight: '900' },
+  cloudResultsBox: {
+    maxHeight: 140,
+    marginTop: 8,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: THEME.border,
+    backgroundColor: THEME.surfaceElevated,
+  },
+  cloudResultRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: THEME.border,
+  },
+  cloudResultRowActive: { backgroundColor: THEME.primaryTint },
+  cloudResultName: { color: THEME.textPrimary, fontSize: 13, fontWeight: '700' },
+  cloudResultHandle: { color: THEME.textMuted, fontSize: 11, marginTop: 2 },
+  linkText: { color: THEME.primaryGlow, fontSize: 12, fontWeight: '800' },
   });

@@ -59,6 +59,16 @@ create policy "expenses_owner_all"
   using (auth.uid() = created_by)
   with check (auth.uid() = created_by);
 
+create policy "expenses_participant_select"
+  on public.expenses for select
+  using (
+    exists (
+      select 1 from public.peer_splits ps
+      where ps.expense_sync_id = expenses.sync_id
+        and ps.participant_id = auth.uid()
+    )
+  );
+
 -- 3. Peer Splits & Creator Confirmations (1-on-1 isolated visibility)
 create table if not exists public.peer_splits (
   id                uuid primary key default gen_random_uuid(),

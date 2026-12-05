@@ -30,9 +30,19 @@
       "expo-router",
       "expo-status-bar",
       "expo-sharing",
-      "expo-notifications"
+      "expo-notifications",
+      "expo-web-browser",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow Plutilya to select payment QR codes, avatars, and bill screenshots.",
+          "cameraPermission": "Allow Plutilya to photograph bills and receipts for item extraction."
+        }
+      ]
     ],
     "extra": {
+      "supabaseUrl": "https://ycjvajblfielbnmryweg.supabase.co",
+      "supabaseAnonKey": "sb_publishable_dCBW_gDaKCQuazKCUIuaWw_ZN1JGt2y",
       "eas": {
         "projectId": "f7fb1512-a4ea-4814-b9c4-fdb479ae773e"
       }

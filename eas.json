@@ -6,9 +6,18 @@
     "preview": {
       "android": {
         "buildType": "apk"
+      },
+      "env": {
+        "EXPO_PUBLIC_SUPABASE_URL": "https://ycjvajblfielbnmryweg.supabase.co",
+        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_dCBW_gDaKCQuazKCUIuaWw_ZN1JGt2y"
       }
     },
-    "production": {}
+    "production": {
+      "env": {
+        "EXPO_PUBLIC_SUPABASE_URL": "https://ycjvajblfielbnmryweg.supabase.co",
+        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_dCBW_gDaKCQuazKCUIuaWw_ZN1JGt2y"
+      }
+    }
   },
   "submit": {
     "production": {}
