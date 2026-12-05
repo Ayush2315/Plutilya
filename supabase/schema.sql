@@ -100,3 +100,10 @@ create policy "peer_splits_participant_claim"
     and is_immutable = false
     and settlement_status = 'pending_confirmation'
   );
+
+-- 4. Table privileges for anon & authenticated roles
+grant usage on schema public to anon, authenticated;
+grant select on public.profiles to anon, authenticated;
+grant insert, update on public.profiles to authenticated;
+grant select, insert, update, delete on public.expenses to authenticated;
+grant select, insert, update, delete on public.peer_splits to authenticated;
