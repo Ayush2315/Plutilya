@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
+  Linking,
   Platform,
   ScrollView,
   StyleSheet,
@@ -16,6 +17,7 @@ import {
   ArrowRight,
   AtSign,
   Check,
+  Download,
   Eye,
   EyeOff,
   KeyRound,
@@ -32,6 +34,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useTheme, useThemedStyles } from '../../context/ThemeContext';
 import type { AppTheme } from '../../theme/theme';
 import { validateUsername } from '../../utils/authValidation';
+import { PLUTILYA_APK_URL } from '../../constants/appLinks';
 
 function GoogleLogo({ size = 18 }: { size?: number }) {
   return (
@@ -752,6 +755,18 @@ export function AuthGateView({ onDone, allowBack = false }: AuthGateViewProps) {
               >
                 <Text style={styles.guestBtnText}>Continue as Guest</Text>
               </TouchableOpacity>
+
+              {Platform.OS === 'web' ? (
+                <TouchableOpacity
+                  style={styles.apkDownloadBtn}
+                  onPress={() => void Linking.openURL(PLUTILYA_APK_URL)}
+                >
+                  <Download size={14} color={theme.mintInk} />
+                  <Text style={styles.apkDownloadText}>
+                    Download Android App (.apk)
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
             </>
           )}
         </View>
@@ -1115,5 +1130,22 @@ const createStyles = (THEME: AppTheme) =>
       color: THEME.textPrimary,
       fontSize: 12,
       fontWeight: '700',
+    },
+    apkDownloadBtn: {
+      marginTop: 8,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 7,
+      paddingVertical: 11,
+      borderRadius: 12,
+      backgroundColor: THEME.mint,
+      borderWidth: 1.5,
+      borderColor: THEME.ctaBorder,
+    },
+    apkDownloadText: {
+      color: THEME.mintInk,
+      fontSize: 12,
+      fontWeight: '900',
     },
   });

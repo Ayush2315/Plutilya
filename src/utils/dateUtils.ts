@@ -62,3 +62,16 @@ export function formatFullDateTime(ts: string): string {
     minute: '2-digit',
   });
 }
+
+export function formatRelativeTime(ts: string): string {
+  const ms = Date.now() - parseUtcTimestamp(ts).getTime();
+  if (!Number.isFinite(ms) || ms < 0) return 'Just now';
+  const mins = Math.floor(ms / 60000);
+  if (mins < 1) return 'Just now';
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.floor(hrs / 24);
+  if (days < 7) return `${days}d ago`;
+  return formatShortDate(ts);
+}

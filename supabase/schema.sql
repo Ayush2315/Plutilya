@@ -38,6 +38,33 @@ $$;
 
 grant execute on function public.is_username_available(text) to anon, authenticated;
 
+-- WhatsApp-style lookup by @username or normalized mobile digits (signed-in users only)
+create or replace function public.find_users_by_phone_or_username(search_term text)
+returns setof public.profiles
+language sql
+security definer
+set search_path = public
+as $$
+  with cleaned as (
+    select
+      lower(regexp_replace(trim(search_term), '^@+', '')) as txt,
+      regexp_replace(trim(search_term), '[^0-9]', '', 'g') as digits
+  )
+  select p.*
+  from public.profiles p, cleaned c
+  where p.is_public = true
+    and (
+      (c.txt <> '' and (p.username ilike '%' || c.txt || '%' or p.display_name ilike '%' || c.txt || '%'))
+      or (
+        length(c.digits) >= 7
+        and regexp_replace(coalesce(p.phone_number, ''), '[^0-9]', '', 'g') like '%' || right(c.digits, 10)
+      )
+    )
+  limit 12;
+$$;
+
+grant execute on function public.find_users_by_phone_or_username(text) to authenticated;
+
 create policy "profiles_insert_self"
   on public.profiles for insert
   with check (auth.uid() = id);
@@ -94,6 +121,7 @@ create table if not exists public.peer_splits (
   share_amount      numeric(12, 2) not null check (share_amount >= 0),
   direction         text not null default 'owed_to_me' check (direction in ('owed_to_me', 'i_owe')),
   settlement_status text not null default 'unpaid' check (settlement_status in ('unpaid', 'pending_confirmation', 'paid')),
+  approval_status   text not null default 'accepted' check (approval_status in ('pending', 'accepted', 'declined')),
   is_immutable      boolean not null default false,
   claimed_paid_at   timestamptz,
   settled_at        timestamptz,
@@ -116,19 +144,95 @@ create policy "peer_splits_creator_manage"
   using (auth.uid() = creator_id)
   with check (auth.uid() = creator_id);
 
--- Participant can only request "pending_confirmation" on non-immutable splits
+-- Participant can approve/decline incoming splits or claim non-immutable splits paid
 create policy "peer_splits_participant_claim"
   on public.peer_splits for update
-  using (auth.uid() = participant_id and is_immutable = false)
+  using (auth.uid() = participant_id)
   with check (
     auth.uid() = participant_id
-    and is_immutable = false
-    and settlement_status = 'pending_confirmation'
+    and approval_status in ('pending', 'accepted', 'declined')
+    and (
+      settlement_status = 'unpaid'
+      or (is_immutable = false and settlement_status = 'pending_confirmation')
+    )
   );
 
--- 4. Table privileges for authenticated role (no anonymous table reads)
+-- 4. Friend Requests (WhatsApp-style phone/@username search + explicit approval)
+create table if not exists public.friend_requests (
+  id           uuid primary key default gen_random_uuid(),
+  requester_id uuid not null references auth.users(id) on delete cascade,
+  recipient_id uuid not null references auth.users(id) on delete cascade,
+  status       text not null default 'pending' check (status in ('pending', 'accepted', 'declined')),
+  created_at   timestamptz not null default now(),
+  updated_at   timestamptz not null default now(),
+  unique (requester_id, recipient_id)
+);
+
+create index if not exists idx_friend_requests_recipient on public.friend_requests(recipient_id);
+create index if not exists idx_friend_requests_requester on public.friend_requests(requester_id);
+
+alter table public.friend_requests enable row level security;
+
+create policy "friend_requests_select_participants"
+  on public.friend_requests for select
+  to authenticated
+  using (auth.uid() = requester_id or auth.uid() = recipient_id);
+
+create policy "friend_requests_insert_requester"
+  on public.friend_requests for insert
+  to authenticated
+  with check (auth.uid() = requester_id and requester_id <> recipient_id);
+
+create policy "friend_requests_update_participants"
+  on public.friend_requests for update
+  to authenticated
+  using (auth.uid() = requester_id or auth.uid() = recipient_id)
+  with check (auth.uid() = requester_id or auth.uid() = recipient_id);
+
+create policy "friend_requests_delete_participants"
+  on public.friend_requests for delete
+  to authenticated
+  using (auth.uid() = requester_id or auth.uid() = recipient_id);
+
+-- 5. Group Invites (notify friends before adding them to shared groups)
+create table if not exists public.group_invites (
+  id            uuid primary key default gen_random_uuid(),
+  group_sync_id text not null,
+  group_name    text not null,
+  inviter_id    uuid not null references auth.users(id) on delete cascade,
+  invitee_id    uuid not null references auth.users(id) on delete cascade,
+  member_labels text,
+  status        text not null default 'pending' check (status in ('pending', 'accepted', 'declined')),
+  created_at    timestamptz not null default now(),
+  updated_at    timestamptz not null default now(),
+  unique (group_sync_id, invitee_id)
+);
+
+create index if not exists idx_group_invites_invitee on public.group_invites(invitee_id);
+
+alter table public.group_invites enable row level security;
+
+create policy "group_invites_select_participants"
+  on public.group_invites for select
+  to authenticated
+  using (auth.uid() = inviter_id or auth.uid() = invitee_id);
+
+create policy "group_invites_insert_inviter"
+  on public.group_invites for insert
+  to authenticated
+  with check (auth.uid() = inviter_id and inviter_id <> invitee_id);
+
+create policy "group_invites_update_participants"
+  on public.group_invites for update
+  to authenticated
+  using (auth.uid() = inviter_id or auth.uid() = invitee_id)
+  with check (auth.uid() = inviter_id or auth.uid() = invitee_id);
+
+-- 6. Table privileges for authenticated role (no anonymous table reads)
 grant usage on schema public to anon, authenticated;
 revoke all on public.profiles from anon;
 grant select, insert, update on public.profiles to authenticated;
 grant select, insert, update, delete on public.expenses to authenticated;
 grant select, insert, update, delete on public.peer_splits to authenticated;
+grant select, insert, update, delete on public.friend_requests to authenticated;
+grant select, insert, update on public.group_invites to authenticated;

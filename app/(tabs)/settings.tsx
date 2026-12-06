@@ -10,8 +10,9 @@ import {
   ActivityIndicator,
   StyleSheet,
 } from 'react-native';
-import { useFocusEffect, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import {
+  Activity,
   AtSign,
   Bell,
   Clock,
@@ -44,6 +45,14 @@ import {
 } from '../../src/services/reminderService';
 import { exportExpensesToCsv } from '../../src/services/csvExport';
 import {
+  getAllActivityEvents,
+  onActivityChanged,
+  type ActivityEventRow,
+} from '../../src/db/activityRepo';
+import { PLUTILYA_APK_URL } from '../../src/constants/appLinks';
+import { formatRelativeTime } from '../../src/utils/dateUtils';
+import * as Linking from 'expo-linking';
+import {
   getSupabaseConfig,
   saveSupabaseConfig,
   signInCloudAccount,
@@ -71,6 +80,7 @@ const CADENCE_OPTIONS: { key: ReminderCadence; label: string }[] = [
 
 export default function SettingsScreen() {
   const router = useRouter();
+  const { tab: paramTab } = useLocalSearchParams<{ tab?: string }>();
   const {
     user,
     googleClientId,
@@ -122,6 +132,22 @@ export default function SettingsScreen() {
     undefined,
   );
   const [saved, setSaved] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<'prefs' | 'activity'>(
+    paramTab === 'activity' ? 'activity' : 'prefs',
+  );
+  const [activityItems, setActivityItems] = useState<ActivityEventRow[]>([]);
+
+  useEffect(() => {
+    if (paramTab === 'activity') setSettingsTab('activity');
+  }, [paramTab]);
+
+  useEffect(() => {
+    const loadAct = () => {
+      void getAllActivityEvents(80).then(setActivityItems).catch(() => {});
+    };
+    loadAct();
+    return onActivityChanged(loadAct);
+  }, []);
 
   useFocusEffect(
     useCallback(() => {
@@ -351,6 +377,71 @@ export default function SettingsScreen() {
         contentContainerStyle={styles.content}
         keyboardShouldPersistTaps="handled"
       >
+        <View style={styles.tabSwitchRow}>
+          <TouchableOpacity
+            style={[styles.tabPill, settingsTab === 'prefs' && styles.tabPillActive]}
+            onPress={() => setSettingsTab('prefs')}
+          >
+            <Text style={[styles.tabPillText, settingsTab === 'prefs' && styles.tabPillTextActive]}>
+              Preferences
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.tabPill, settingsTab === 'activity' && styles.tabPillActive]}
+            onPress={() => setSettingsTab('activity')}
+          >
+            <Activity size={13} color={settingsTab === 'activity' ? THEME.yellowInk : THEME.textSecondary} />
+            <Text style={[styles.tabPillText, settingsTab === 'activity' && styles.tabPillTextActive]}>
+              Activity ({activityItems.length})
+            </Text>
+          </TouchableOpacity>
+        </View>
+
+        {settingsTab === 'activity' ? (
+          <View style={styles.card}>
+            <View style={styles.cardHeader}>
+              <View style={styles.titleGroup}>
+                <Activity size={17} color={THEME.primaryGlow} />
+                <Text style={styles.cardTitle}>Full Activity Log</Text>
+              </View>
+              <StatusPill label={`${activityItems.length} Events`} tone="info" />
+            </View>
+            <Text style={styles.hint}>
+              Every expense, split update, settlement, friend approval, and group action.
+            </Text>
+            {activityItems.length === 0 ? (
+              <Text style={styles.hint}>No activity recorded yet.</Text>
+            ) : (
+              activityItems.map((ev) => (
+                <View key={ev.id} style={styles.actRow}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.actTitle}>{ev.title}</Text>
+                    {ev.body ? <Text style={styles.actBody}>{ev.body}</Text> : null}
+                    <Text style={styles.actTime}>
+                      {formatRelativeTime(ev.created_at)}
+                      {ev.actor_label ? ` · ${ev.actor_label}` : ''}
+                    </Text>
+                  </View>
+                  {ev.action_state !== 'none' ? (
+                    <StatusPill
+                      label={ev.action_state.toUpperCase()}
+                      tone={
+                        ev.action_state === 'accepted'
+                          ? 'success'
+                          : ev.action_state === 'declined'
+                            ? 'warning'
+                            : 'info'
+                      }
+                    />
+                  ) : null}
+                </View>
+              ))
+            )}
+          </View>
+        ) : null}
+
+        {settingsTab === 'prefs' ? (
+        <>
         {/* ── Account & Username ───────────────────── */}
         <View style={styles.card}>
           <View style={styles.cardHeader}>
@@ -851,6 +942,15 @@ export default function SettingsScreen() {
               <Text style={styles.clearBtnText}>Clear Input</Text>
             </TouchableOpacity>
           )}
+          {isWeb ? (
+            <TouchableOpacity
+              style={[styles.secondaryBtn, { marginTop: 10 }]}
+              onPress={() => void Linking.openURL(PLUTILYA_APK_URL)}
+            >
+              <Smartphone size={14} color={THEME.yellow} />
+              <Text style={styles.secondaryBtnText}>Download Android App (.apk)</Text>
+            </TouchableOpacity>
+          ) : null}
         </View>
 
         <TouchableOpacity
@@ -860,6 +960,8 @@ export default function SettingsScreen() {
         >
           <Text style={styles.versionText}>Plutilya · Leonida Edition v1.1</Text>
         </TouchableOpacity>
+        </>
+        ) : null}
       </ScrollView>
     </ViceScreen>
   );
@@ -1221,4 +1323,46 @@ const createStyles = (THEME: AppTheme) =>
     fontWeight: '700',
     letterSpacing: 0.8,
   },
+  tabSwitchRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 14,
+    backgroundColor: THEME.surface,
+    padding: 5,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: THEME.border,
+  },
+  tabPill: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 9,
+    borderRadius: 10,
+  },
+  tabPillActive: {
+    backgroundColor: THEME.yellow,
+  },
+  tabPillText: {
+    color: THEME.textSecondary,
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  tabPillTextActive: {
+    color: THEME.yellowInk,
+    fontWeight: '900',
+  },
+  actRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 11,
+    borderBottomWidth: 1,
+    borderBottomColor: THEME.border,
+  },
+  actTitle: { color: THEME.textPrimary, fontSize: 13, fontWeight: '700' },
+  actBody: { color: THEME.textSecondary, fontSize: 12, marginTop: 2 },
+  actTime: { color: THEME.textMuted, fontSize: 10, marginTop: 3 },
   });

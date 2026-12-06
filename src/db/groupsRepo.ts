@@ -1,6 +1,7 @@
 import type * as SQLite from 'expo-sqlite';
 import { openPlutilyaDb } from './dbClient';
-import type { Friend, Group } from '../types/models';
+import { recordActivityEvent } from './activityRepo';
+import type { Friend, FriendConnectionStatus, Group } from '../types/models';
 
 async function getDb(): Promise<SQLite.SQLiteDatabase> {
   return openPlutilyaDb();
@@ -23,6 +24,8 @@ export async function addFriend(
   cloudMeta?: {
     username?: string | null;
     cloud_user_id?: string | null;
+    connection_status?: FriendConnectionStatus;
+    remote_request_id?: string | null;
     payment_qr_uri?: string | null;
     avatar_url?: string | null;
     bio?: string | null;
@@ -32,6 +35,7 @@ export async function addFriend(
   const db = await getDb();
   const cleanCloudId = cloudMeta?.cloud_user_id?.trim() || null;
   const cleanUsername = cloudMeta?.username?.trim().replace(/^@+/, '').toLowerCase() || null;
+  const connStatus: FriendConnectionStatus = cloudMeta?.connection_status ?? 'accepted';
 
   if (cleanCloudId) {
     const existing = await db.getAllAsync<{ id: number }>(
@@ -44,6 +48,8 @@ export async function addFriend(
          SET name = ?,
              phone_number = COALESCE(?, phone_number),
              username = COALESCE(?, username),
+             connection_status = COALESCE(?, connection_status),
+             remote_request_id = COALESCE(?, remote_request_id),
              payment_qr_uri = COALESCE(?, payment_qr_uri),
              avatar_url = COALESCE(?, avatar_url),
              bio = COALESCE(?, bio),
@@ -53,6 +59,8 @@ export async function addFriend(
           name,
           phone_number ?? null,
           cleanUsername,
+          cloudMeta?.connection_status ?? null,
+          cloudMeta?.remote_request_id ?? null,
           cloudMeta?.payment_qr_uri ?? null,
           cloudMeta?.avatar_url ?? null,
           cloudMeta?.bio ?? null,
@@ -66,13 +74,15 @@ export async function addFriend(
 
   const result = await db.runAsync(
     `INSERT INTO friends
-       (name, phone_number, username, cloud_user_id, payment_qr_uri, avatar_url, bio, is_public)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+       (name, phone_number, username, cloud_user_id, connection_status, remote_request_id, payment_qr_uri, avatar_url, bio, is_public)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       name,
       phone_number ?? null,
       cleanUsername,
       cleanCloudId,
+      connStatus,
+      cloudMeta?.remote_request_id ?? null,
       cloudMeta?.payment_qr_uri ?? null,
       cloudMeta?.avatar_url ?? null,
       cloudMeta?.bio ?? null,
@@ -82,11 +92,35 @@ export async function addFriend(
   return result.lastInsertRowId;
 }
 
-/** All friends sorted alphabetically. */
+/** Approved friends sorted alphabetically (used for splitting & Squad). */
 export async function getAllFriends(): Promise<Friend[]> {
   const db = await getDb();
   return db.getAllAsync<Friend>(
-    `SELECT * FROM friends ORDER BY name COLLATE NOCASE ASC`,
+    `SELECT * FROM friends
+     WHERE COALESCE(connection_status, 'accepted') = 'accepted'
+     ORDER BY name COLLATE NOCASE ASC`,
+  );
+}
+
+/** Pending incoming & sent friend requests. */
+export async function getPendingFriendRequests(): Promise<Friend[]> {
+  const db = await getDb();
+  return db.getAllAsync<Friend>(
+    `SELECT * FROM friends
+     WHERE connection_status IN ('pending_received', 'pending_sent')
+     ORDER BY CASE WHEN connection_status = 'pending_received' THEN 0 ELSE 1 END, name COLLATE NOCASE ASC`,
+  );
+}
+
+/** Update connection status on a friend row. */
+export async function setFriendConnectionStatus(
+  friendId: number,
+  status: FriendConnectionStatus,
+): Promise<void> {
+  const db = await getDb();
+  await db.runAsync(
+    `UPDATE friends SET connection_status = ? WHERE id = ?`,
+    [status, friendId],
   );
 }
 
@@ -162,10 +196,11 @@ export async function createGroup(
   friendIds: number[],
 ): Promise<number> {
   const db = await getDb();
+  const syncId = `grp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 
   const result = await db.runAsync(
-    `INSERT INTO groups (name) VALUES (?)`,
-    [name],
+    `INSERT INTO groups (name, sync_id) VALUES (?, ?)`,
+    [name, syncId],
   );
   const groupId = result.lastInsertRowId;
 
@@ -175,6 +210,13 @@ export async function createGroup(
       [groupId, fid],
     );
   }
+
+  await recordActivityEvent({
+    eventType: 'friend_approved',
+    title: `Created group "${name}"`,
+    body: `${friendIds.length} member(s) added`,
+    relatedId: String(groupId),
+  }).catch(() => {});
 
   return groupId;
 }

@@ -7,6 +7,20 @@ export type ExpensePaymentState = 'paid' | 'unpaid';
 
 export type SplitSettlementStatus = 'unpaid' | 'pending_confirmation' | 'paid';
 
+export type SplitApprovalStatus = 'pending' | 'accepted' | 'declined';
+
+export type FriendConnectionStatus = 'accepted' | 'pending_sent' | 'pending_received' | 'declined';
+
+export type ActivityEventType =
+  | 'friend_request'
+  | 'expense_toward_you'
+  | 'group_invite'
+  | 'expense_logged'
+  | 'split_sent'
+  | 'settlement'
+  | 'friend_approved'
+  | 'sync';
+
 // ─── Expenses ────────────────────────────────────────────────────────
 export interface Expense {
   id: number;
@@ -40,6 +54,8 @@ export interface Friend {
   phone_number: string | null;
   username?: string | null;
   cloud_user_id?: string | null;
+  connection_status?: FriendConnectionStatus;
+  remote_request_id?: string | null;
   payment_qr_uri?: string | null;
   avatar_url?: string | null;
   bio?: string | null;
@@ -69,6 +85,7 @@ export interface ItemSplit {
   share_amount: number;
   is_settled: boolean; // stored as INTEGER 0/1 in SQLite
   settlement_status?: SplitSettlementStatus;
+  approval_status?: SplitApprovalStatus;
   claimed_paid_at?: string | null;
   claimed_by_label?: string | null;
   direction?: SplitDirection;

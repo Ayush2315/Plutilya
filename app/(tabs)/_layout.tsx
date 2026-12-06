@@ -9,6 +9,7 @@ import {
 } from 'react-native';
 import { Tabs, usePathname, useRouter } from 'expo-router';
 import {
+  Bell,
   LayoutDashboard,
   Moon,
   Plus,
@@ -17,11 +18,14 @@ import {
   Settings,
   Sun,
   User,
+  UserPlus,
   Users,
 } from 'lucide-react-native';
 import { useAuth } from '../../src/context/AuthContext';
 import { useTheme, useThemedStyles } from '../../src/context/ThemeContext';
+import { getUnreadUrgentCount, onActivityChanged } from '../../src/db/activityRepo';
 import { CommandPalette } from '../../src/components/ui/CommandPalette';
+import { NotificationBellPanel } from '../../src/components/ui/NotificationBellPanel';
 import { PulseBeacon, SpringButton } from '../../src/components/ui/Motion';
 import { hardShadow, MONO_FONT, type AppTheme } from '../../src/theme/theme';
 
@@ -45,6 +49,16 @@ export default function TabsLayout() {
   const styles = useThemedStyles(createStyles);
 
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [unreadAlerts, setUnreadAlerts] = useState(0);
+
+  useEffect(() => {
+    const refreshBadge = () => {
+      void getUnreadUrgentCount().then(setUnreadAlerts).catch(() => {});
+    };
+    refreshBadge();
+    return onActivityChanged(refreshBadge);
+  }, []);
 
   // Global web keyboard shortcuts: Ctrl+K (search), N (new drop), G (squad)
   useEffect(() => {
@@ -71,11 +85,13 @@ export default function TabsLayout() {
 
   const activeRoute = pathname.includes('add-expense')
     ? 'add-expense'
-    : pathname.includes('groups')
-      ? 'groups'
-      : pathname.includes('settings')
-        ? 'settings'
-        : 'dashboard';
+    : pathname.includes('friends')
+      ? 'friends'
+      : pathname.includes('groups')
+        ? 'groups'
+        : pathname.includes('settings')
+          ? 'settings'
+          : 'dashboard';
 
   const navItems = [
     {
@@ -89,6 +105,12 @@ export default function TabsLayout() {
       label: 'New Drop',
       route: '/(tabs)/add-expense' as const,
       icon: (color: string) => <PlusCircle size={15} color={color} strokeWidth={2.3} />,
+    },
+    {
+      key: 'friends',
+      label: 'Friends',
+      route: '/(tabs)/friends' as const,
+      icon: (color: string) => <UserPlus size={15} color={color} strokeWidth={2.3} />,
     },
     {
       key: 'groups',
@@ -125,6 +147,20 @@ export default function TabsLayout() {
         headerTintColor: theme.textPrimary,
         headerRight: () => (
           <View style={styles.mobileHeaderRight}>
+            <TouchableOpacity
+              style={styles.bellCircleBtn}
+              onPress={() => setNotifOpen((v) => !v)}
+              accessibilityLabel="Notifications"
+            >
+              <Bell size={15} color={theme.textPrimary} />
+              {unreadAlerts > 0 ? (
+                <View style={styles.bellBadge}>
+                  <Text style={styles.bellBadgeText}>
+                    {unreadAlerts > 9 ? '9+' : String(unreadAlerts)}
+                  </Text>
+                </View>
+              ) : null}
+            </TouchableOpacity>
             <TouchableOpacity
               style={styles.mobileIconBtn}
               onPress={toggleTheme}
@@ -218,6 +254,22 @@ export default function TabsLayout() {
         }}
       />
       <Tabs.Screen
+        name="friends"
+        options={{
+          title: 'Friends',
+          headerTitle: 'FRIENDS',
+          tabBarIcon: ({ color, focused }) => (
+            <View style={[styles.tabWrap, focused && styles.tabWrapActive]}>
+              <UserPlus
+                size={19}
+                color={focused ? theme.yellowInk : color}
+                strokeWidth={2.4}
+              />
+            </View>
+          ),
+        }}
+      />
+      <Tabs.Screen
         name="groups"
         options={{
           title: 'Squad',
@@ -300,6 +352,21 @@ export default function TabsLayout() {
               </View>
 
               <View style={styles.topRight}>
+                <TouchableOpacity
+                  style={styles.bellCircleBtn}
+                  onPress={() => setNotifOpen((v) => !v)}
+                  accessibilityLabel="Notifications"
+                >
+                  <Bell size={15} color={theme.textPrimary} />
+                  {unreadAlerts > 0 ? (
+                    <View style={styles.bellBadge}>
+                      <Text style={styles.bellBadgeText}>
+                        {unreadAlerts > 9 ? '9+' : String(unreadAlerts)}
+                      </Text>
+                    </View>
+                  ) : null}
+                </TouchableOpacity>
+
                 <SpringButton onPress={toggleTheme}>
                   <View
                     style={styles.themeToggleBtn}
@@ -376,6 +443,11 @@ export default function TabsLayout() {
           onClose={() => setPaletteOpen(false)}
         />
       ) : null}
+
+      <NotificationBellPanel
+        visible={notifOpen}
+        onClose={() => setNotifOpen(false)}
+      />
     </View>
   );
 }
@@ -595,5 +667,33 @@ const createStyles = (THEME: AppTheme) =>
       backgroundColor: THEME.yellow,
       borderWidth: 1.5,
       borderColor: THEME.ctaBorder,
+    },
+    bellCircleBtn: {
+      width: 34,
+      height: 34,
+      borderRadius: 17,
+      backgroundColor: THEME.surface,
+      borderWidth: 1,
+      borderColor: THEME.borderStrong,
+      alignItems: 'center',
+      justifyContent: 'center',
+      position: 'relative',
+    },
+    bellBadge: {
+      position: 'absolute',
+      top: -3,
+      right: -3,
+      minWidth: 16,
+      height: 16,
+      borderRadius: 8,
+      backgroundColor: THEME.danger,
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingHorizontal: 3,
+    },
+    bellBadgeText: {
+      color: '#FFFFFF',
+      fontSize: 9,
+      fontWeight: '900',
     },
   });

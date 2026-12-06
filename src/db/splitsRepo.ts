@@ -1,6 +1,7 @@
 import type * as SQLite from 'expo-sqlite';
 import { notifyLedgerChanged, openPlutilyaDb } from './dbClient';
-import type { Friend, SplitDirection, SplitSettlementStatus } from '../types/models';
+import { recordActivityEvent } from './activityRepo';
+import type { Friend, SplitApprovalStatus, SplitDirection, SplitSettlementStatus } from '../types/models';
 import type { ParticipantResult, SplitAssignments } from '../services/splitEngine';
 import {
   calculateSplitBalances,
@@ -30,6 +31,8 @@ export interface FriendSplitSummary {
   total_owed: number;
   is_settled: number; // 0 or 1
   settlement_status: SplitSettlementStatus;
+  approval_status: SplitApprovalStatus;
+  remote_split_id: string | null;
   claimed_paid_at: string | null;
   claimed_by_label: string | null;
   direction: SplitDirection;
@@ -156,6 +159,12 @@ export async function saveExpenseSplits(
     );
   }
   notifyLedgerChanged();
+  await recordActivityEvent({
+    eventType: 'settlement',
+    title: 'Marked split paid',
+    body: `Payment confirmation requested on Expense #${expenseId}.`,
+    relatedId: String(expenseId),
+  }).catch(() => {});
 }
 
 export async function getSplitsByExpenseId(
@@ -174,6 +183,8 @@ export async function getSplitsByExpenseId(
          WHEN MAX(CASE WHEN s.settlement_status = 'pending_confirmation' THEN 1 ELSE 0 END) = 1 THEN 'pending_confirmation'
          ELSE 'unpaid'
        END AS settlement_status,
+       COALESCE(MAX(s.approval_status), 'accepted') AS approval_status,
+       MAX(s.remote_split_id) AS remote_split_id,
        MAX(s.claimed_paid_at) AS claimed_paid_at,
        MAX(s.claimed_by_label) AS claimed_by_label,
        COALESCE(MAX(s.direction), 'owed_to_me') AS direction,
@@ -325,7 +336,29 @@ export async function toggleFriendExpenseSettled(
     [settled ? 1 : 0, settled ? 1 : 0, settled ? 1 : 0, friendId, expenseId],
   );
   notifyLedgerChanged();
+  await recordActivityEvent({
+    eventType: 'settlement',
+    title: settled ? 'Split marked paid' : 'Split unmarked',
+    body: `Expense #${expenseId} settlement updated.`,
+    relatedId: String(expenseId),
+  }).catch(() => {});
   return { createdAt };
+}
+
+/** Participant approves or declines an incoming split created toward them. */
+export async function respondToIncomingSplitLocal(
+  expenseId: number,
+  approve: boolean,
+): Promise<void> {
+  const db = await getDb();
+  const status: SplitApprovalStatus = approve ? 'accepted' : 'declined';
+  await db.runAsync(
+    `UPDATE item_splits
+     SET approval_status = ?
+     WHERE expense_item_id IN (SELECT id FROM expense_items WHERE expense_id = ?)`,
+    [status, expenseId],
+  );
+  notifyLedgerChanged();
 }
 
 /** Participant marks themselves as paid; awaits creator confirmation. */
@@ -353,6 +386,12 @@ export async function claimFriendSplitPaid(
     [claimedByLabel ?? null, friendId, expenseId],
   );
   notifyLedgerChanged();
+  await recordActivityEvent({
+    eventType: 'settlement',
+    title: 'Marked split paid',
+    body: `Payment confirmation requested on Expense #${expenseId}.`,
+    relatedId: String(expenseId),
+  }).catch(() => {});
 }
 
 /** Creator approves or declines a participant's "mark yourself as paid" claim. */
@@ -409,7 +448,7 @@ export async function getGroupDuesSummary(
        ), 0) AS total_unsettled
      FROM friends f
      INNER JOIN group_members gm ON gm.friend_id = f.id
-     LEFT JOIN item_splits s ON s.friend_id = f.id
+     LEFT JOIN item_splits s ON s.friend_id = f.id AND COALESCE(s.approval_status, 'accepted') = 'accepted'
      WHERE gm.group_id = ?
      GROUP BY f.id
      ORDER BY total_unsettled DESC`,
@@ -434,7 +473,7 @@ export async function getAllPendingDues(): Promise<PendingDueRow[]> {
        ), 0) AS total_owed
      FROM item_splits s
      INNER JOIN friends f ON f.id = s.friend_id
-     WHERE s.is_settled = 0
+     WHERE s.is_settled = 0 AND COALESCE(s.approval_status, 'accepted') = 'accepted'
      GROUP BY f.id
      HAVING total_owed > 0.005
      ORDER BY total_owed DESC`,
@@ -463,9 +502,10 @@ export async function getGlobalLedgerSummary(): Promise<GlobalLedgerSummary> {
        COALESCE(SUM(CASE WHEN s.is_settled = 1 THEN 1 ELSE 0 END), 0) AS settled_count,
        COALESCE(SUM(CASE WHEN s.is_settled = 1 THEN s.share_amount ELSE 0 END), 0) AS settled_volume
      FROM friends f
-     LEFT JOIN item_splits s ON s.friend_id = f.id
+     LEFT JOIN item_splits s ON s.friend_id = f.id AND COALESCE(s.approval_status, 'accepted') = 'accepted'
      LEFT JOIN expense_items ei ON ei.id = s.expense_item_id
      LEFT JOIN expenses e ON e.id = ei.expense_id
+     WHERE COALESCE(f.connection_status, 'accepted') = 'accepted'
      GROUP BY f.id
      ORDER BY net_balance DESC, f.name COLLATE NOCASE ASC`,
   );
@@ -558,7 +598,7 @@ export async function getFriendProfileSummary(
      FROM item_splits s
      INNER JOIN expense_items ei ON ei.id = s.expense_item_id
      INNER JOIN expenses e ON e.id = ei.expense_id
-     WHERE s.friend_id = ?
+     WHERE s.friend_id = ? AND COALESCE(s.approval_status, 'accepted') = 'accepted'
      GROUP BY e.id
      ORDER BY e.timestamp DESC`,
     [friendId],
@@ -656,7 +696,8 @@ export async function getMyTrustReport(): Promise<TrustReport> {
        is_settled,
        created_at,
        settled_at
-     FROM item_splits`,
+     FROM item_splits
+     WHERE COALESCE(approval_status, 'accepted') = 'accepted'`,
   );
 
   let totalLent = 0;

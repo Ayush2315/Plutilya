@@ -55,6 +55,8 @@ import { shareText } from '../../src/utils/shareText';
 import {
   fetchRemoteProfileByUsername,
   searchRemoteProfiles,
+  sendFriendRequestToCloud,
+  sendGroupInvitesForLocalGroup,
   type RemoteProfileRecord,
 } from '../../src/services/supabaseSync';
 import type { Friend } from '../../src/types/models';
@@ -192,20 +194,15 @@ export default function GroupsScreen() {
       return;
     }
     const cleanPhone = sanitizePhoneNumber(friendPhone || pickedCloudProfile?.phone_number || '');
-    await addFriend(
-      cleanName,
-      cleanPhone || undefined,
-      pickedCloudProfile
-        ? {
-            username: pickedCloudProfile.username,
-            cloud_user_id: pickedCloudProfile.id,
-            payment_qr_uri: pickedCloudProfile.payment_qr_uri,
-            avatar_url: pickedCloudProfile.avatar_url,
-            bio: pickedCloudProfile.bio,
-            is_public: pickedCloudProfile.is_public,
-          }
-        : undefined,
-    );
+    if (pickedCloudProfile) {
+      await sendFriendRequestToCloud(pickedCloudProfile);
+      showNotice(
+        'Friend Request Sent',
+        `Sent request to @${pickedCloudProfile.username}. They'll appear in active Friends once approved.`,
+      );
+    } else {
+      await addFriend(cleanName, cleanPhone || undefined);
+    }
     setFriendName('');
     setFriendPhone('');
     setFriendHandleQuery('');
@@ -250,7 +247,8 @@ export default function GroupsScreen() {
       showNotice('No Members', 'Select at least one friend.');
       return;
     }
-    await createGroup(groupName.trim(), Array.from(selectedFriendIds));
+    const gid = await createGroup(groupName.trim(), Array.from(selectedFriendIds));
+    void sendGroupInvitesForLocalGroup(gid);
     setShowGroupModal(false);
     loadData();
   }

@@ -130,9 +130,14 @@ export async function initDatabase(): Promise<SQLite.SQLiteDatabase> {
   await ensureColumn(db, 'expenses', 'sync_id', 'TEXT');
   await ensureColumn(db, 'expenses', 'synced_at', 'TEXT');
   await ensureColumn(db, 'expenses', 'remote_creator_id', 'TEXT');
+  await ensureColumn(db, 'groups', 'sync_id', 'TEXT');
+  await ensureColumn(db, 'groups', 'remote_creator_id', 'TEXT');
   await ensureColumn(db, 'item_splits', 'remote_split_id', 'TEXT');
+  await ensureColumn(db, 'item_splits', 'approval_status', "TEXT NOT NULL DEFAULT 'accepted'");
   await ensureColumn(db, 'friends', 'username', 'TEXT');
   await ensureColumn(db, 'friends', 'cloud_user_id', 'TEXT');
+  await ensureColumn(db, 'friends', 'connection_status', "TEXT NOT NULL DEFAULT 'accepted'");
+  await ensureColumn(db, 'friends', 'remote_request_id', 'TEXT');
   await ensureColumn(db, 'friends', 'payment_qr_uri', 'TEXT');
   await ensureColumn(db, 'friends', 'avatar_url', 'TEXT');
   await ensureColumn(db, 'friends', 'bio', 'TEXT');
@@ -153,6 +158,20 @@ export async function initDatabase(): Promise<SQLite.SQLiteDatabase> {
   await db.execAsync(`
     UPDATE item_splits SET settlement_status = 'paid' WHERE is_settled = 1 AND settlement_status = 'unpaid';
     CREATE INDEX IF NOT EXISTS idx_item_splits_status ON item_splits(settlement_status);
+    CREATE TABLE IF NOT EXISTS activity_events (
+      id           INTEGER PRIMARY KEY AUTOINCREMENT,
+      remote_id    TEXT UNIQUE,
+      event_type   TEXT NOT NULL,
+      title        TEXT NOT NULL,
+      body         TEXT NOT NULL DEFAULT '',
+      actor_label  TEXT,
+      related_id   TEXT,
+      is_urgent    INTEGER NOT NULL DEFAULT 0,
+      is_read      INTEGER NOT NULL DEFAULT 0,
+      action_state TEXT NOT NULL DEFAULT 'none',
+      created_at   TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_activity_urgent_read ON activity_events(is_urgent, is_read);
   `);
 
   return db;

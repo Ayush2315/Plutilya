@@ -1,5 +1,6 @@
 import type * as SQLite from 'expo-sqlite';
 import { notifyLedgerChanged, openPlutilyaDb } from './dbClient';
+import { recordActivityEvent } from './activityRepo';
 import type { Expense, ExpensePaymentState, ExpenseSource } from '../types/models';
 
 /** Lazily resolved handle — shared per-tab connection from dbClient.ts. */
@@ -59,6 +60,12 @@ export async function addExpense(input: AddExpenseInput): Promise<number> {
     ],
   );
   notifyLedgerChanged();
+  await recordActivityEvent({
+    eventType: 'expense_logged',
+    title: `Logged ${input.merchant || 'Spend'}`,
+    body: `₹${input.amount.toFixed(2)} · ${input.category}`,
+    relatedId: String(result.lastInsertRowId),
+  }).catch(() => {});
   return result.lastInsertRowId;
 }
 

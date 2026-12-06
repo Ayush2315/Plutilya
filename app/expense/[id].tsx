@@ -29,6 +29,7 @@ import {
   toggleFriendExpenseSettled,
   type FriendSplitSummary,
 } from '../../src/db/splitsRepo';
+import { respondToIncomingSplitInCloud } from '../../src/services/supabaseSync';
 import { useAuth } from '../../src/context/AuthContext';
 import { formatSplitShareMessage } from '../../src/services/splitEngine';
 import { recordAppCheckinAndEvaluate } from '../../src/services/achievementsEngine';
@@ -268,6 +269,38 @@ export default function ExpenseDetailScreen() {
                   Mark Spend as Paid by Me
                 </Text>
               </TouchableOpacity>
+            ) : null}
+
+            {isRemoteReceived && splits.some((s) => s.approval_status === 'pending') ? (
+              <View style={styles.approvalBanner}>
+                <Text style={styles.approvalTitle}>
+                  Shared with you — approve to add to your dues
+                </Text>
+                <View style={styles.approvalBtnRow}>
+                  <TouchableOpacity
+                    style={styles.approveBtn}
+                    onPress={async () => {
+                      const rs = splits.find((s) => s.remote_split_id)?.remote_split_id ?? null;
+                      await respondToIncomingSplitInCloud(expense.id, rs, true);
+                      void load();
+                    }}
+                  >
+                    <Check size={14} color={THEME.mintInk} />
+                    <Text style={styles.approveBtnText}>Approve Split</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.approvalDeclineBtn}
+                    onPress={async () => {
+                      const rs = splits.find((s) => s.remote_split_id)?.remote_split_id ?? null;
+                      await respondToIncomingSplitInCloud(expense.id, rs, false);
+                      void load();
+                    }}
+                  >
+                    <X size={14} color={THEME.danger} />
+                    <Text style={styles.approvalDeclineBtnText}>Decline / Dispute</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
             ) : null}
           </LinearGradient>
         </FadeSlideIn>
@@ -847,4 +880,44 @@ const createStyles = (THEME: AppTheme) =>
     backgroundColor: THEME.dangerBg,
   },
   deleteSpendText: { color: THEME.danger, fontSize: 13, fontWeight: '800' },
+  approvalBanner: {
+    marginTop: 12,
+    padding: 12,
+    borderRadius: 12,
+    backgroundColor: THEME.surfaceElevated,
+    borderWidth: 1,
+    borderColor: THEME.primary,
+    width: '100%',
+    alignItems: 'center',
+    gap: 8,
+  },
+  approvalTitle: {
+    color: THEME.textPrimary,
+    fontSize: 12,
+    fontWeight: '800',
+    textAlign: 'center',
+  },
+  approvalBtnRow: { flexDirection: 'row', gap: 10 },
+  approveBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: THEME.mint,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 9,
+  },
+  approveBtnText: { color: THEME.mintInk, fontSize: 12, fontWeight: '900' },
+  approvalDeclineBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: THEME.dangerBg,
+    borderWidth: 1,
+    borderColor: THEME.danger,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 9,
+  },
+  approvalDeclineBtnText: { color: THEME.danger, fontSize: 12, fontWeight: '800' },
   });

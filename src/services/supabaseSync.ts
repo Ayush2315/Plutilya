@@ -2,10 +2,19 @@ import Constants from 'expo-constants';
 import type * as SQLite from 'expo-sqlite';
 import { openPlutilyaDb } from '../db/dbClient';
 import type { UserAccount } from '../db/authRepo';
-import { addFriend } from '../db/groupsRepo';
+import { recordActivityEvent, updateActivityActionState } from '../db/activityRepo';
+import {
+  addFriend,
+  createGroup,
+  getGroupById,
+  setFriendConnectionStatus,
+} from '../db/groupsRepo';
 import { getSetting, setSetting } from '../db/settingsRepo';
-import { getMyTrustReport } from '../db/splitsRepo';
-import type { SplitSettlementStatus } from '../types/models';
+import {
+  getMyTrustReport,
+  respondToIncomingSplitLocal,
+} from '../db/splitsRepo';
+import type { SplitApprovalStatus, SplitSettlementStatus } from '../types/models';
 import { normalizeUsername } from '../utils/authValidation';
 import {
   filterNewRemoteExpenses,
@@ -56,9 +65,31 @@ interface RemotePeerSplitRecord {
   share_amount: number;
   direction: 'owed_to_me' | 'i_owe';
   settlement_status: SplitSettlementStatus;
+  approval_status?: SplitApprovalStatus;
   is_immutable: boolean;
   claimed_paid_at: string | null;
   settled_at: string | null;
+  updated_at: string;
+}
+
+interface RemoteFriendRequestRecord {
+  id: string;
+  requester_id: string;
+  recipient_id: string;
+  status: 'pending' | 'accepted' | 'declined';
+  created_at: string;
+  updated_at: string;
+}
+
+interface RemoteGroupInviteRecord {
+  id: string;
+  group_sync_id: string;
+  group_name: string;
+  inviter_id: string;
+  invitee_id: string;
+  member_labels: string | null;
+  status: 'pending' | 'accepted' | 'declined';
+  created_at: string;
   updated_at: string;
 }
 
@@ -291,15 +322,41 @@ export async function searchRemoteProfiles(
 ): Promise<RemoteProfileRecord[]> {
   const cfg = await getSupabaseConfig();
   if (!cfg.url || !cfg.anonKey) return [];
-  const clean = rawQuery.trim().replace(/^@+/, '').replace(/[^a-zA-Z0-9_ ]/g, '');
-  if (!clean) return [];
+  const trimmed = rawQuery.trim();
+  if (!trimmed) return [];
 
   const token = await getSetting(SUPABASE_TOKEN_KEY);
+  const tokenRef = token ? { token } : null;
+
+  // Prefer the WhatsApp-style normalized phone/username RPC when authenticated
+  if (tokenRef) {
+    const rpcResp = await cloudAuthedFetch(
+      `${cfg.url}/rest/v1/rpc/find_users_by_phone_or_username`,
+      cfg,
+      tokenRef,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ search_term: trimmed }),
+      },
+    ).catch(() => null);
+    if (rpcResp?.ok) {
+      return (await rpcResp.json()) as RemoteProfileRecord[];
+    }
+  }
+
+  const clean = trimmed.replace(/^@+/, '').replace(/[^a-zA-Z0-9_ +\-]/g, '');
+  if (!clean) return [];
+  const digits = trimmed.replace(/[^0-9]/g, '');
   const pattern = `*${clean}*`;
-  const url =
-    `${cfg.url}/rest/v1/profiles?select=*` +
-    `&or=(username.ilike.${encodeURIComponent(pattern)},display_name.ilike.${encodeURIComponent(pattern)})` +
-    `&limit=8`;
+  const clauses = [
+    `username.ilike.${encodeURIComponent(pattern)}`,
+    `display_name.ilike.${encodeURIComponent(pattern)}`,
+  ];
+  if (digits.length >= 4) {
+    clauses.push(`phone_number.ilike.${encodeURIComponent(`*${digits.slice(-10)}*`)}`);
+  }
+  const url = `${cfg.url}/rest/v1/profiles?select=*&or=(${clauses.join(',')})&limit=10`;
   const resp = await fetch(url, { headers: buildRestHeaders(cfg.anonKey, token) });
   if (!resp.ok) return [];
   return (await resp.json()) as RemoteProfileRecord[];
@@ -708,6 +765,7 @@ async function syncPeerSplitsWithCloud(
     friend_name: string;
     friend_username: string | null;
     friend_cloud_id: string | null;
+    remote_split_id: string | null;
     total_share: number;
     direction: 'owed_to_me' | 'i_owe';
     settlement_status: SplitSettlementStatus;
@@ -717,6 +775,7 @@ async function syncPeerSplitsWithCloud(
     `SELECT e.id AS expense_id, e.sync_id, COALESCE(e.is_immutable, 0) AS is_immutable,
             s.friend_id, f.name AS friend_name, f.username AS friend_username,
             f.cloud_user_id AS friend_cloud_id,
+            MAX(s.remote_split_id) AS remote_split_id,
             ROUND(SUM(s.share_amount), 2) AS total_share,
             MAX(COALESCE(s.direction, 'owed_to_me')) AS direction,
             CASE
@@ -752,6 +811,9 @@ async function syncPeerSplitsWithCloud(
         share_amount: row.total_share,
         direction: row.direction,
         settlement_status: row.settlement_status,
+        ...(row.remote_split_id
+          ? {}
+          : { approval_status: row.friend_cloud_id ? 'pending' : 'accepted' }),
         is_immutable: row.is_immutable === 1,
         claimed_paid_at: row.claimed_paid_at
           ? row.claimed_paid_at.includes('T')
@@ -964,21 +1026,24 @@ async function syncPeerSplitsWithCloud(
 
     const invertedDirection = ps.direction === 'owed_to_me' ? 'i_owe' : 'owed_to_me';
     const isSettled = ps.settlement_status === 'paid' ? 1 : 0;
-    const existingSplit = await db.getAllAsync<{ id: number }>(
-      `SELECT id FROM item_splits WHERE remote_split_id = ? LIMIT 1`,
+    const remoteApproval: SplitApprovalStatus = ps.approval_status ?? 'pending';
+    const existingSplit = await db.getAllAsync<{ id: number; approval_status: SplitApprovalStatus | null }>(
+      `SELECT id, approval_status FROM item_splits WHERE remote_split_id = ? LIMIT 1`,
       [ps.id],
     );
     if (existingSplit[0]) {
+      const mergedApproval = existingSplit[0].approval_status ?? remoteApproval;
       await db.runAsync(
         `UPDATE item_splits
          SET share_amount = ?, direction = ?, is_settled = ?, settlement_status = ?,
-             claimed_paid_at = ?, settled_at = ?
+             approval_status = ?, claimed_paid_at = ?, settled_at = ?
          WHERE id = ?`,
         [
           ps.share_amount,
           invertedDirection,
           isSettled,
           ps.settlement_status,
+          mergedApproval,
           ps.claimed_paid_at,
           ps.settled_at,
           existingSplit[0].id,
@@ -988,14 +1053,15 @@ async function syncPeerSplitsWithCloud(
       await db.runAsync(
         `INSERT INTO item_splits
            (expense_item_id, friend_id, share_quantity, share_amount, is_settled,
-            settlement_status, claimed_paid_at, settled_at, direction, created_at, remote_split_id)
-         VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, datetime('now'), ?)`,
+            settlement_status, approval_status, claimed_paid_at, settled_at, direction, created_at, remote_split_id)
+         VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?)`,
         [
           itemId,
           creatorFriendId,
           ps.share_amount,
           isSettled,
           ps.settlement_status,
+          remoteApproval,
           ps.claimed_paid_at,
           ps.settled_at,
           invertedDirection,
@@ -1003,9 +1069,404 @@ async function syncPeerSplitsWithCloud(
         ],
       );
     }
+
+    const creatorHandle = creatorProf?.username ? `@${creatorProf.username}` : friendDisplay;
+    await recordActivityEvent({
+      remoteId: `split_${ps.id}`,
+      eventType: 'expense_toward_you',
+      title: `${creatorHandle} split "${merchant}"`,
+      body: `Your share: ₹${Number(ps.share_amount).toFixed(2)} (${ps.is_immutable ? 'Immutable' : 'Nettable'})`,
+      actorLabel: creatorHandle,
+      relatedId: `${localExpenseId}|${ps.id}`,
+      actionState:
+        remoteApproval === 'accepted'
+          ? 'accepted'
+          : remoteApproval === 'declined'
+            ? 'declined'
+            : 'pending',
+    });
   }
 
   return syncedReceivedCount;
+}
+
+async function fetchProfilesMap(
+  cfg: SupabaseConfigState,
+  tokenRef: { token: string },
+  ids: string[],
+): Promise<Map<string, RemoteProfileRecord>> {
+  const out = new Map<string, RemoteProfileRecord>();
+  const uniq = Array.from(new Set(ids.filter(Boolean)));
+  if (uniq.length === 0 || !cfg.url) return out;
+  const resp = await cloudAuthedFetch(
+    `${cfg.url}/rest/v1/profiles?id=in.(${uniq.map((id) => `"${id}"`).join(',')})&select=*`,
+    cfg,
+    tokenRef,
+  );
+  if (!resp.ok) return out;
+  for (const p of (await resp.json()) as RemoteProfileRecord[]) {
+    out.set(p.id, p);
+  }
+  return out;
+}
+
+async function syncSocialRequestsAndInvites(
+  db: SQLite.SQLiteDatabase,
+  cfg: SupabaseConfigState,
+  tokenRef: { token: string },
+  cloudUserId: string,
+): Promise<void> {
+  if (!cfg.url) return;
+
+  // 1. Friend requests involving me
+  const frResp = await cloudAuthedFetch(
+    `${cfg.url}/rest/v1/friend_requests?or=(requester_id.eq.${encodeURIComponent(cloudUserId)},recipient_id.eq.${encodeURIComponent(cloudUserId)})&order=updated_at.desc&limit=100`,
+    cfg,
+    tokenRef,
+  ).catch(() => null);
+
+  if (frResp?.ok) {
+    const reqs = (await frResp.json()) as RemoteFriendRequestRecord[];
+    const otherIds = reqs.map((r) =>
+      r.requester_id === cloudUserId ? r.recipient_id : r.requester_id,
+    );
+    const profMap = await fetchProfilesMap(cfg, tokenRef, otherIds);
+
+    for (const r of reqs) {
+      const isIncoming = r.recipient_id === cloudUserId;
+      const peerId = isIncoming ? r.requester_id : r.recipient_id;
+      const peerProf = profMap.get(peerId);
+      const displayName =
+        peerProf?.display_name || (peerProf?.username ? `@${peerProf.username}` : 'Plutilya User');
+      const handleLabel = peerProf?.username ? `@${peerProf.username}` : displayName;
+
+      const connStatus =
+        r.status === 'accepted'
+          ? 'accepted'
+          : r.status === 'declined'
+            ? 'declined'
+            : isIncoming
+              ? 'pending_received'
+              : 'pending_sent';
+
+      const localFid = await addFriend(displayName, peerProf?.phone_number ?? undefined, {
+        username: peerProf?.username ?? null,
+        cloud_user_id: peerId,
+        connection_status: connStatus,
+        remote_request_id: r.id,
+        payment_qr_uri: peerProf?.payment_qr_uri ?? null,
+        avatar_url: peerProf?.avatar_url ?? null,
+        bio: peerProf?.bio ?? null,
+        is_public: peerProf?.is_public ?? true,
+      });
+
+      if (isIncoming) {
+        await recordActivityEvent({
+          remoteId: `fr_${r.id}`,
+          eventType: 'friend_request',
+          title: `${handleLabel} wants to connect`,
+          body:
+            r.status === 'accepted'
+              ? 'Approved · You can now split expenses together.'
+              : r.status === 'declined'
+                ? 'Request declined.'
+                : 'Approve friend request to allow splitting together.',
+          actorLabel: handleLabel,
+          relatedId: `${r.id}|${localFid}`,
+          actionState: r.status,
+        });
+      }
+    }
+  }
+
+  // 2. Group invites where I am invitee
+  const giResp = await cloudAuthedFetch(
+    `${cfg.url}/rest/v1/group_invites?invitee_id=eq.${encodeURIComponent(cloudUserId)}&order=updated_at.desc&limit=50`,
+    cfg,
+    tokenRef,
+  ).catch(() => null);
+
+  if (giResp?.ok) {
+    const invites = (await giResp.json()) as RemoteGroupInviteRecord[];
+    const inviterIds = invites.map((i) => i.inviter_id);
+    const inviterMap = await fetchProfilesMap(cfg, tokenRef, inviterIds);
+
+    for (const inv of invites) {
+      const inviterProf = inviterMap.get(inv.inviter_id);
+      const actor = inviterProf?.username
+        ? `@${inviterProf.username}`
+        : inviterProf?.display_name || 'Friend';
+
+      if (inv.status === 'accepted') {
+        const existingGrp = await db.getAllAsync<{ id: number }>(
+          `SELECT id FROM groups WHERE sync_id = ? LIMIT 1`,
+          [inv.group_sync_id],
+        );
+        if (!existingGrp[0]) {
+          const inviterFid = await addFriend(
+            inviterProf?.display_name || actor,
+            inviterProf?.phone_number ?? undefined,
+            {
+              username: inviterProf?.username ?? null,
+              cloud_user_id: inv.inviter_id,
+              connection_status: 'accepted',
+              payment_qr_uri: inviterProf?.payment_qr_uri ?? null,
+              avatar_url: inviterProf?.avatar_url ?? null,
+              bio: inviterProf?.bio ?? null,
+            },
+          );
+          await db.runAsync(
+            `INSERT INTO groups (name, sync_id, remote_creator_id) VALUES (?, ?, ?)`,
+            [inv.group_name, inv.group_sync_id, inv.inviter_id],
+          );
+          const grpRow = await db.getAllAsync<{ id: number }>(
+            `SELECT id FROM groups WHERE sync_id = ? LIMIT 1`,
+            [inv.group_sync_id],
+          );
+          if (grpRow[0]) {
+            await db.runAsync(
+              `INSERT OR IGNORE INTO group_members (group_id, friend_id) VALUES (?, ?)`,
+              [grpRow[0].id, inviterFid],
+            );
+          }
+        }
+      }
+
+      await recordActivityEvent({
+        remoteId: `gi_${inv.id}`,
+        eventType: 'group_invite',
+        title: `${actor} invited you to "${inv.group_name}"`,
+        body: inv.member_labels || 'Tap Join to add this group to your Squad.',
+        actorLabel: actor,
+        relatedId: `${inv.id}|${inv.group_sync_id}|${inv.group_name}|${inv.inviter_id}`,
+        actionState: inv.status,
+      });
+    }
+  }
+}
+
+export async function sendFriendRequestToCloud(
+  target: RemoteProfileRecord,
+): Promise<number> {
+  const cfg = await getSupabaseConfig();
+  const token = await getSetting(SUPABASE_TOKEN_KEY);
+  if (!cfg.url || !cfg.anonKey || !token || !cfg.cloudUserId) {
+    throw new Error('Sign in with an account to send friend requests.');
+  }
+  if (target.id === cfg.cloudUserId) {
+    throw new Error('You cannot send a friend request to yourself.');
+  }
+
+  const tokenRef = { token };
+  const resp = await cloudAuthedFetch(`${cfg.url}/rest/v1/friend_requests`, cfg, tokenRef, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Prefer: 'resolution=merge-duplicates,return=representation',
+    },
+    body: JSON.stringify({
+      requester_id: cfg.cloudUserId,
+      recipient_id: target.id,
+      status: 'pending',
+      updated_at: new Date().toISOString(),
+    }),
+  });
+
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    throw new Error(errText || `Could not send friend request (${resp.status}).`);
+  }
+  const rows = (await resp.json().catch(() => [])) as RemoteFriendRequestRecord[];
+  const reqId = rows[0]?.id ?? null;
+
+  const friendId = await addFriend(
+    target.display_name || `@${target.username}`,
+    target.phone_number ?? undefined,
+    {
+      username: target.username,
+      cloud_user_id: target.id,
+      connection_status: 'pending_sent',
+      remote_request_id: reqId,
+      payment_qr_uri: target.payment_qr_uri,
+      avatar_url: target.avatar_url,
+      bio: target.bio,
+      is_public: target.is_public,
+    },
+  );
+
+  await recordActivityEvent({
+    eventType: 'friend_approved',
+    title: `Sent friend request to @${target.username}`,
+    body: 'Waiting for their approval before splitting together.',
+    actorLabel: `@${target.username}`,
+    relatedId: String(friendId),
+  }).catch(() => {});
+
+  return friendId;
+}
+
+export async function respondToFriendRequestInCloud(
+  remoteRequestId: string,
+  friendLocalId: number | null,
+  accept: boolean,
+): Promise<void> {
+  const cfg = await getSupabaseConfig();
+  const token = await getSetting(SUPABASE_TOKEN_KEY);
+  if (cfg.url && cfg.anonKey && token) {
+    const tokenRef = { token };
+    const resp = await cloudAuthedFetch(
+      `${cfg.url}/rest/v1/friend_requests?id=eq.${encodeURIComponent(remoteRequestId)}`,
+      cfg,
+      tokenRef,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          status: accept ? 'accepted' : 'declined',
+          updated_at: new Date().toISOString(),
+        }),
+      },
+    );
+    if (!resp.ok) {
+      throw new Error(`Could not update friend request (${resp.status}).`);
+    }
+  }
+
+  if (friendLocalId != null) {
+    await setFriendConnectionStatus(friendLocalId, accept ? 'accepted' : 'declined');
+  } else {
+    const db = await getDb();
+    await db.runAsync(
+      `UPDATE friends SET connection_status = ? WHERE remote_request_id = ?`,
+      [accept ? 'accepted' : 'declined', remoteRequestId],
+    );
+  }
+  await updateActivityActionState(`fr_${remoteRequestId}`, accept ? 'accepted' : 'declined');
+  await recordActivityEvent({
+    eventType: 'friend_approved',
+    title: accept ? 'Friend request approved' : 'Friend request declined',
+    body: accept ? 'You are now connected and can split expenses.' : 'Connection declined.',
+  }).catch(() => {});
+}
+
+export async function respondToIncomingSplitInCloud(
+  expenseId: number,
+  remoteSplitId: string | null,
+  approve: boolean,
+): Promise<void> {
+  await respondToIncomingSplitLocal(expenseId, approve);
+  if (remoteSplitId) {
+    const cfg = await getSupabaseConfig();
+    const token = await getSetting(SUPABASE_TOKEN_KEY);
+    if (cfg.url && cfg.anonKey && token) {
+      await cloudAuthedFetch(
+        `${cfg.url}/rest/v1/peer_splits?id=eq.${encodeURIComponent(remoteSplitId)}`,
+        cfg,
+        { token },
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            approval_status: approve ? 'accepted' : 'declined',
+            updated_at: new Date().toISOString(),
+          }),
+        },
+      ).catch(() => {});
+    }
+    await updateActivityActionState(`split_${remoteSplitId}`, approve ? 'accepted' : 'declined');
+  }
+  await recordActivityEvent({
+    eventType: 'settlement',
+    title: approve ? 'Approved shared expense' : 'Declined shared expense',
+    body: `Expense #${expenseId} ${approve ? 'added to your active dues' : 'excluded from your balances'}.`,
+    relatedId: String(expenseId),
+  }).catch(() => {});
+}
+
+export async function sendGroupInvitesForLocalGroup(groupId: number): Promise<void> {
+  const cfg = await getSupabaseConfig();
+  const token = await getSetting(SUPABASE_TOKEN_KEY);
+  if (!cfg.url || !cfg.anonKey || !token || !cfg.cloudUserId) return;
+
+  const grp = await getGroupById(groupId);
+  if (!grp) return;
+  const db = await getDb();
+  const grpMeta = await db.getAllAsync<{ sync_id: string | null }>(
+    `SELECT sync_id FROM groups WHERE id = ? LIMIT 1`,
+    [groupId],
+  );
+  const groupSyncId = grpMeta[0]?.sync_id || `grp_${groupId}_${cfg.cloudUserId.slice(0, 8)}`;
+  const invitees = grp.members.filter((m) => Boolean(m.cloud_user_id));
+  if (invitees.length === 0) return;
+
+  const memberLabels = grp.members.map((m) => m.name).join(', ');
+  const payload = invitees.map((m) => ({
+    group_sync_id: groupSyncId,
+    group_name: grp.name,
+    inviter_id: cfg.cloudUserId,
+    invitee_id: m.cloud_user_id,
+    member_labels: memberLabels,
+    status: 'pending',
+    updated_at: new Date().toISOString(),
+  }));
+
+  await cloudAuthedFetch(`${cfg.url}/rest/v1/group_invites`, cfg, { token }, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Prefer: 'resolution=merge-duplicates',
+    },
+    body: JSON.stringify(payload),
+  }).catch(() => {});
+}
+
+export async function respondToGroupInviteInCloud(
+  inviteId: string,
+  groupSyncId: string,
+  groupName: string,
+  inviterCloudId: string,
+  accept: boolean,
+): Promise<void> {
+  const cfg = await getSupabaseConfig();
+  const token = await getSetting(SUPABASE_TOKEN_KEY);
+  if (cfg.url && cfg.anonKey && token) {
+    await cloudAuthedFetch(
+      `${cfg.url}/rest/v1/group_invites?id=eq.${encodeURIComponent(inviteId)}`,
+      cfg,
+      { token },
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          status: accept ? 'accepted' : 'declined',
+          updated_at: new Date().toISOString(),
+        }),
+      },
+    ).catch(() => {});
+  }
+
+  if (accept) {
+    const db = await getDb();
+    const existing = await db.getAllAsync<{ id: number }>(
+      `SELECT id FROM groups WHERE sync_id = ? LIMIT 1`,
+      [groupSyncId],
+    );
+    if (!existing[0]) {
+      const inviterRows = await db.getAllAsync<{ id: number }>(
+        `SELECT id FROM friends WHERE cloud_user_id = ? LIMIT 1`,
+        [inviterCloudId],
+      );
+      const gid = await createGroup(
+        groupName,
+        inviterRows[0] ? [inviterRows[0].id] : [],
+      );
+      await db.runAsync(
+        `UPDATE groups SET sync_id = ?, remote_creator_id = ? WHERE id = ?`,
+        [groupSyncId, inviterCloudId, gid],
+      );
+    }
+  }
+  await updateActivityActionState(`gi_${inviteId}`, accept ? 'accepted' : 'declined');
 }
 
 export async function syncWithSupabase(
@@ -1142,8 +1603,9 @@ export async function syncWithSupabase(
       );
     }
 
-    // 4. Refresh cloud friends & sync peer splits bidirectionally
+    // 4. Refresh cloud friends, friend requests, group invites & peer splits bidirectionally
     await refreshLinkedFriendProfiles(db, cfg, tokenRef);
+    await syncSocialRequestsAndInvites(db, cfg, tokenRef, cfg.cloudUserId);
     const peerPulled = await syncPeerSplitsWithCloud(db, cfg, tokenRef, cfg.cloudUserId);
 
     // 5. Sync own profile & Trust Score
