@@ -2,7 +2,7 @@
 
 Plutilya is an expense tracker and shared ledger for everyday bills in Indian rupees. Log your own purchases, split a receipt with friends, and see who paid for each item and what each person owes.
 
-[**Open the web app →**](https://plutilya.expo.app/) · [Download Android 1.0.1](https://expo.dev/artifacts/eas/NsAGMhXmruN-If9TOEdw5r-VGw46Hx-b6bUWe-Cyloo.apk)
+[**Open the web app →**](https://plutilya.expo.app/) · [Download Android 1.0.2](https://expo.dev/artifacts/eas/jmn2QfrwsTQZcswJ_7fsJUo6NaieOkrdavdU81W7yKk.apk)
 
 ![Plutilya dashboard showing monthly spending, balances, and recent expenses with sample data](docs/images/plutilya-dashboard.png)
 
@@ -19,8 +19,6 @@ Plutilya is an expense tracker and shared ledger for everyday bills in Indian ru
 ## Try it
 
 Open the web app and choose **Continue as Guest** to try a personal ledger without creating an account. Sign in with Google or email when you want to sync your records or share a bill with someone.
-
-The current source includes the features above. The Android 1.0.1 download is an earlier build.
 
 ## Run locally
 
