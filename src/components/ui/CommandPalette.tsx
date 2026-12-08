@@ -7,10 +7,13 @@ import {
   Text,
   TextInput,
   TouchableOpacity,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import {
+  Activity,
+  Calculator,
   Download,
   LayoutDashboard,
   Plus,
@@ -23,6 +26,7 @@ import {
   Utensils,
   ShoppingBag,
   Car,
+  X,
 } from 'lucide-react-native';
 import { useTheme, useThemedStyles } from '../../context/ThemeContext';
 import { getRecentExpenses } from '../../db/expensesRepo';
@@ -30,7 +34,6 @@ import { exportExpensesToCsv } from '../../services/csvExport';
 import { showNotice } from '../../utils/dialogs';
 import {
   formatINR,
-  hardShadow,
   MONO_FONT,
   TABULAR_NUMS,
   type AppTheme,
@@ -39,7 +42,7 @@ import type { Expense } from '../../types/models';
 
 export interface CommandItem {
   id: string;
-  section: 'ACTIONS' | 'CATEGORIES' | 'RECENT DROPS';
+  section: 'Actions' | 'Categories' | 'Recent receipts';
   title: string;
   subtitle: string;
   badgeColor: string;
@@ -51,20 +54,21 @@ export interface CommandItem {
 interface CommandPaletteProps {
   visible: boolean;
   onClose: () => void;
+  onOpenCalculator: () => void;
 }
 
-export function CommandPalette({ visible, onClose }: CommandPaletteProps) {
+export function CommandPalette({ visible, onClose, onOpenCalculator }: CommandPaletteProps) {
   const router = useRouter();
   const { theme, getCatTheme } = useTheme();
   const styles = useThemedStyles(createStyles);
+  const { width } = useWindowDimensions();
+  const showKeys = Platform.OS === 'web' && width >= 700;
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
   const [recent, setRecent] = useState<Expense[]>([]);
 
   useEffect(() => {
     if (!visible) return;
-    setQuery('');
-    setActiveIdx(0);
     getRecentExpenses(6)
       .then(setRecent)
       .catch(() => setRecent([]));
@@ -79,9 +83,9 @@ export function CommandPalette({ visible, onClose }: CommandPaletteProps) {
     const actions: CommandItem[] = [
       {
         id: 'act-add',
-        section: 'ACTIONS',
-        title: 'New Drop (Log Expense)',
-        subtitle: 'Add manual spend, scan receipt, or itemize bill',
+        section: 'Actions',
+        title: 'Add expense',
+        subtitle: 'Enter a bill, scan a receipt, or split with friends',
         badgeColor: theme.yellow,
         iconInk: theme.yellowInk,
         icon: <Plus size={16} color={theme.yellowInk} strokeWidth={2.6} />,
@@ -89,9 +93,9 @@ export function CommandPalette({ visible, onClose }: CommandPaletteProps) {
       },
       {
         id: 'act-dash',
-        section: 'ACTIONS',
-        title: 'Dashboard Overview',
-        subtitle: 'Spend breakdown, categories, daily goals & recent drops',
+        section: 'Actions',
+        title: 'Home',
+        subtitle: 'Your spending, balances, and recent receipts',
         badgeColor: theme.mint,
         iconInk: theme.mintInk,
         icon: <LayoutDashboard size={16} color={theme.mintInk} strokeWidth={2.4} />,
@@ -99,27 +103,47 @@ export function CommandPalette({ visible, onClose }: CommandPaletteProps) {
       },
       {
         id: 'act-squad',
-        section: 'ACTIONS',
-        title: 'Squad & Dues Ledger',
-        subtitle: 'Groups, friends, Gen-Z personas & settle reminders',
+        section: 'Actions',
+        title: 'People',
+        subtitle: 'Friends, groups, and invitations',
         badgeColor: theme.violet,
         iconInk: '#FAF7F0',
         icon: <Users size={16} color="#FAF7F0" strokeWidth={2.4} />,
         onRun: () => router.navigate('/(tabs)/groups'),
       },
       {
+        id: 'act-calculator',
+        section: 'Actions',
+        title: 'Calculator',
+        subtitle: 'Work out a bill total or item price',
+        badgeColor: theme.primary,
+        iconInk: theme.yellowInk,
+        icon: <Calculator size={16} color={theme.yellowInk} strokeWidth={2.2} />,
+        onRun: onOpenCalculator,
+      },
+      {
+        id: 'act-activity',
+        section: 'Actions',
+        title: 'Activity',
+        subtitle: 'Open friend requests, invitations, and recent updates',
+        badgeColor: theme.mint,
+        iconInk: theme.mintInk,
+        icon: <Activity size={16} color={theme.mintInk} strokeWidth={2.2} />,
+        onRun: () => router.navigate('/(tabs)/activity'),
+      },
+      {
         id: 'act-sms',
-        section: 'ACTIONS',
+        section: 'Actions',
         title: 'SMS Parser Lab & API Key',
         subtitle: 'Test Indian UPI/bank alerts or set Gemini OCR key',
         badgeColor: travel.color,
         iconInk: travel.iconInk,
         icon: <ScanLine size={16} color={travel.iconInk} strokeWidth={2.4} />,
-        onRun: () => router.navigate('/(tabs)/settings'),
+        onRun: () => router.push('/settings'),
       },
       {
         id: 'act-csv',
-        section: 'ACTIONS',
+        section: 'Actions',
         title: 'Export Expenses to CSV',
         subtitle: 'Download full local ledger spreadsheet instantly',
         badgeColor: theme.mint,
@@ -137,20 +161,20 @@ export function CommandPalette({ visible, onClose }: CommandPaletteProps) {
       },
       {
         id: 'act-settings',
-        section: 'ACTIONS',
+        section: 'Actions',
         title: 'Settings & Preferences',
-        subtitle: 'Theme, reminders, OCR key, SMS lab & Leonida info',
+        subtitle: 'Theme, reminders, receipt scanning, and sync',
         badgeColor: theme.sunsetOrange,
         iconInk: '#FAF7F0',
         icon: <Settings size={16} color="#FAF7F0" strokeWidth={2.4} />,
-        onRun: () => router.navigate('/(tabs)/settings'),
+        onRun: () => router.push('/settings'),
       },
     ];
 
     const categories: CommandItem[] = [
       {
         id: 'cat-food',
-        section: 'CATEGORIES',
+        section: 'Categories',
         title: 'Food & Delivery',
         subtitle: 'Inspect Swiggy, Zomato, Zepto & cafe spends',
         badgeColor: food.color,
@@ -160,7 +184,7 @@ export function CommandPalette({ visible, onClose }: CommandPaletteProps) {
       },
       {
         id: 'cat-shopping',
-        section: 'CATEGORIES',
+        section: 'Categories',
         title: 'Shopping & Lifestyle',
         subtitle: 'Amazon, Flipkart, Blinkit & retail orders',
         badgeColor: shop.color,
@@ -170,7 +194,7 @@ export function CommandPalette({ visible, onClose }: CommandPaletteProps) {
       },
       {
         id: 'cat-travel',
-        section: 'CATEGORIES',
+        section: 'Categories',
         title: 'Travel & Commute',
         subtitle: 'Uber, Ola, Rapido, Metro & trips',
         badgeColor: travel.color,
@@ -180,7 +204,7 @@ export function CommandPalette({ visible, onClose }: CommandPaletteProps) {
       },
       {
         id: 'cat-misc',
-        section: 'CATEGORIES',
+        section: 'Categories',
         title: 'Miscellaneous',
         subtitle: 'Utilities, subscriptions & everything else',
         badgeColor: misc.color,
@@ -192,7 +216,7 @@ export function CommandPalette({ visible, onClose }: CommandPaletteProps) {
 
     const drops: CommandItem[] = recent.map((exp) => ({
       id: `exp-${exp.id}`,
-      section: 'RECENT DROPS',
+      section: 'Recent receipts',
       title: `${exp.merchant} · ${formatINR(exp.amount)}`,
       subtitle: `${exp.category.toUpperCase()}${exp.app_name ? ` · ${exp.app_name}` : ''}`,
       badgeColor: theme.coral,
@@ -202,7 +226,7 @@ export function CommandPalette({ visible, onClose }: CommandPaletteProps) {
     }));
 
     return [...actions, ...categories, ...drops];
-  }, [getCatTheme, recent, router, theme]);
+  }, [getCatTheme, onOpenCalculator, recent, router, theme]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -214,10 +238,6 @@ export function CommandPalette({ visible, onClose }: CommandPaletteProps) {
         item.section.toLowerCase().includes(q),
     );
   }, [allItems, query]);
-
-  useEffect(() => {
-    setActiveIdx(0);
-  }, [query]);
 
   useEffect(() => {
     if (!visible || Platform.OS !== 'web') return;
@@ -233,15 +253,16 @@ export function CommandPalette({ visible, onClose }: CommandPaletteProps) {
         setActiveIdx((i) =>
           filtered.length > 0 ? (i - 1 + filtered.length) % filtered.length : 0,
         );
-      } else if (e.key === 'Enter' && filtered[activeIdx]) {
+      } else if (e.key === 'Enter' && e.target instanceof HTMLInputElement && filtered[activeIdx]) {
         e.preventDefault();
+        e.stopPropagation();
         const picked = filtered[activeIdx];
         onClose();
         picked.onRun();
       }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [activeIdx, filtered, onClose, visible]);
 
   return (
@@ -259,16 +280,26 @@ export function CommandPalette({ visible, onClose }: CommandPaletteProps) {
         <TouchableOpacity
           activeOpacity={1}
           onPress={() => {}}
-          style={[styles.dialog, hardShadow('lg', theme.yellow)]}
+          style={styles.dialog}
+          accessibilityViewIsModal
+          role="dialog"
+          aria-label="Search Plutilya"
         >
           <View style={styles.searchRow}>
             <Search size={18} color={theme.textSecondary} />
             <TextInput
               style={styles.searchInput}
-              placeholder="Search drops, categories, split actions…"
+              accessibilityLabel="Search Plutilya"
+              placeholder="Search actions or recent receipts"
               placeholderTextColor={theme.textMuted}
+              autoCapitalize="none"
+              autoCorrect={false}
+              returnKeyType="search"
               value={query}
-              onChangeText={setQuery}
+              onChangeText={(text) => {
+                setQuery(text);
+                setActiveIdx(0);
+              }}
               onSubmitEditing={() => {
                 const picked = filtered[activeIdx];
                 if (picked) {
@@ -278,8 +309,8 @@ export function CommandPalette({ visible, onClose }: CommandPaletteProps) {
               }}
               autoFocus
             />
-            <TouchableOpacity style={styles.escBadge} onPress={onClose}>
-              <Text style={styles.escText}>Esc</Text>
+            <TouchableOpacity accessibilityRole="button" accessibilityLabel="Close search" style={styles.escBadge} onPress={onClose}>
+              {showKeys ? <Text style={styles.escText}>Esc</Text> : <X size={19} color={theme.textSecondary} />}
             </TouchableOpacity>
           </View>
 
@@ -305,6 +336,7 @@ export function CommandPalette({ visible, onClose }: CommandPaletteProps) {
                       <Text style={styles.sectionLabel}>{item.section}</Text>
                     )}
                     <TouchableOpacity
+                      accessibilityRole="button"
                       style={[styles.row, active && styles.rowActive]}
                       activeOpacity={0.8}
                       onPress={() => {
@@ -340,7 +372,7 @@ export function CommandPalette({ visible, onClose }: CommandPaletteProps) {
                           {item.subtitle}
                         </Text>
                       </View>
-                      {active && <Text style={styles.enterHint}>↵</Text>}
+                      {active && showKeys && <Text style={styles.enterHint}>↵</Text>}
                     </TouchableOpacity>
                   </View>
                 );
@@ -348,7 +380,7 @@ export function CommandPalette({ visible, onClose }: CommandPaletteProps) {
             )}
           </ScrollView>
 
-          <View style={styles.footer}>
+          {showKeys && <View style={styles.footer}>
             <View style={styles.footerLeft}>
               <View style={styles.keycap}>
                 <Text style={styles.keycapText}>↑</Text>
@@ -362,11 +394,7 @@ export function CommandPalette({ visible, onClose }: CommandPaletteProps) {
               </View>
               <Text style={styles.footerLabel}>open</Text>
             </View>
-            <View style={styles.footerRight}>
-              <View style={styles.localDot} />
-              <Text style={styles.localText}>LOCAL SQLITE · ZERO CLOUD</Text>
-            </View>
-          </View>
+          </View>}
         </TouchableOpacity>
       </TouchableOpacity>
     </Modal>
@@ -387,8 +415,9 @@ const createStyles = (THEME: AppTheme) =>
       maxWidth: 640,
       backgroundColor: THEME.surface,
       borderRadius: 14,
-      borderWidth: 2,
-      borderColor: THEME.borderCrisp,
+      maxHeight: '86%',
+      borderWidth: 1,
+      borderColor: THEME.borderSpecular,
       overflow: 'hidden',
     },
     searchRow: {
@@ -411,6 +440,10 @@ const createStyles = (THEME: AppTheme) =>
     escBadge: {
       backgroundColor: THEME.surfaceElevated,
       borderRadius: 6,
+      minHeight: 36,
+      minWidth: 42,
+      alignItems: 'center',
+      justifyContent: 'center',
       paddingHorizontal: 8,
       paddingVertical: 4,
       borderWidth: 1,
@@ -425,10 +458,10 @@ const createStyles = (THEME: AppTheme) =>
     list: { maxHeight: 380 },
     sectionLabel: {
       fontFamily: MONO_FONT,
-      color: THEME.textMuted,
-      fontSize: 10,
+      color: THEME.textSecondary,
+      fontSize: 11,
       fontWeight: '900',
-      letterSpacing: 1.2,
+      letterSpacing: 0.5,
       marginTop: 8,
       marginBottom: 6,
       paddingHorizontal: 8,
@@ -441,29 +474,31 @@ const createStyles = (THEME: AppTheme) =>
       paddingVertical: 9,
       borderRadius: 8,
       marginBottom: 4,
+      minHeight: 46,
+      borderWidth: 1,
+      borderColor: 'transparent',
     },
     rowActive: {
-      backgroundColor: THEME.yellow,
-      borderWidth: 1.5,
-      borderColor: THEME.ctaBorder,
+      backgroundColor: THEME.primaryTint,
+      borderColor: THEME.border,
     },
     iconTile: {
       width: 30,
       height: 30,
       borderRadius: 7,
-      borderWidth: 1.5,
-      borderColor: THEME.ctaBorder,
+      borderWidth: 1,
+      borderColor: THEME.border,
       alignItems: 'center',
       justifyContent: 'center',
     },
     rowBody: { flex: 1 },
     rowTitle: { color: THEME.textPrimary, fontSize: 13, fontWeight: '800' },
-    rowTitleActive: { color: THEME.yellowInk },
+    rowTitleActive: { color: THEME.textPrimary },
     rowSub: { color: THEME.textMuted, fontSize: 12, marginTop: 1 },
-    rowSubActive: { color: THEME.yellowInk, opacity: 0.82, fontWeight: '600' },
+    rowSubActive: { color: THEME.textSecondary, fontWeight: '600' },
     enterHint: {
       ...TABULAR_NUMS,
-      color: THEME.yellowInk,
+      color: THEME.textPrimary,
       fontSize: 15,
       fontWeight: '900',
       paddingHorizontal: 4,
@@ -498,18 +533,4 @@ const createStyles = (THEME: AppTheme) =>
       fontWeight: '800',
     },
     footerLabel: { color: THEME.textMuted, fontSize: 11 },
-    footerRight: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-    localDot: {
-      width: 7,
-      height: 7,
-      borderRadius: 4,
-      backgroundColor: THEME.mint,
-    },
-    localText: {
-      fontFamily: MONO_FONT,
-      color: THEME.textMuted,
-      fontSize: 10,
-      fontWeight: '800',
-      letterSpacing: 0.7,
-    },
   });

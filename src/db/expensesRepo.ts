@@ -1,6 +1,8 @@
 import type * as SQLite from 'expo-sqlite';
 import { notifyLedgerChanged, openPlutilyaDb } from './dbClient';
 import { recordActivityEvent } from './activityRepo';
+import { saveExpenseWithItems } from './itemsRepo';
+import type { SpendingExpense } from './spendingRepo';
 import type { Expense, ExpensePaymentState, ExpenseSource } from '../types/models';
 
 /** Lazily resolved handle — shared per-tab connection from dbClient.ts. */
@@ -20,6 +22,7 @@ export interface AddExpenseInput {
   payment_state?: ExpensePaymentState;
   created_by_user_id?: number | null;
   is_immutable?: boolean;
+  personal_share?: number | null;
 }
 
 // ─── Summary row returned by getCategorySummary ──────────────────────
@@ -40,33 +43,7 @@ export interface AppBreakdownRow {
 
 /** Insert an expense and return its new id. Source defaults to 'manual'. */
 export async function addExpense(input: AddExpenseInput): Promise<number> {
-  const db = await getDb();
-  const source: ExpenseSource = input.source ?? 'manual';
-  const paymentState: ExpensePaymentState = input.payment_state ?? 'paid';
-  const result = await db.runAsync(
-    `INSERT INTO expenses (amount, merchant, category, app_name, source, timestamp, notes, paid_by_friend_id, payment_state, created_by_user_id, is_immutable)
-     VALUES (?, ?, ?, ?, ?, datetime('now'), ?, ?, ?, ?, ?)`,
-    [
-      input.amount,
-      input.merchant,
-      input.category,
-      input.app_name ?? null,
-      source,
-      input.notes ?? null,
-      input.paid_by_friend_id ?? null,
-      paymentState,
-      input.created_by_user_id ?? null,
-      input.is_immutable ? 1 : 0,
-    ],
-  );
-  notifyLedgerChanged();
-  await recordActivityEvent({
-    eventType: 'expense_logged',
-    title: `Logged ${input.merchant || 'Spend'}`,
-    body: `₹${input.amount.toFixed(2)} · ${input.category}`,
-    relatedId: String(result.lastInsertRowId),
-  }).catch(() => {});
-  return result.lastInsertRowId;
+  return saveExpenseWithItems(input, []);
 }
 
 /** Mark an unpaid expense as paid by the creator (null) or a specific friend. */
@@ -111,9 +88,9 @@ export async function getCategorySummary(
   if (monthFilter) {
     return db.getAllAsync<CategorySummaryRow>(
       `SELECT category,
-              COALESCE(SUM(amount), 0) AS total,
+              COALESCE(SUM(share_paise), 0) / 100.0 AS total,
               COUNT(*) AS count
-       FROM expenses
+       FROM ledger_spending
        WHERE strftime('%Y-%m', timestamp) = ?
        GROUP BY category`,
       [monthFilter],
@@ -121,10 +98,9 @@ export async function getCategorySummary(
   }
   return db.getAllAsync<CategorySummaryRow>(
     `SELECT category,
-            COALESCE(SUM(amount), 0) AS total,
+            COALESCE(SUM(share_paise), 0) / 100.0 AS total,
             COUNT(*) AS count
-     FROM expenses
-     GROUP BY category`,
+     FROM ledger_spending GROUP BY category`,
   );
 }
 
@@ -136,9 +112,9 @@ export async function getCategorySummaryForRange(
   const db = await getDb();
   return db.getAllAsync<CategorySummaryRow>(
     `SELECT category,
-            COALESCE(SUM(amount), 0) AS total,
+            COALESCE(SUM(share_paise), 0) / 100.0 AS total,
             COUNT(*) AS count
-     FROM expenses
+     FROM ledger_spending
      WHERE timestamp >= ? AND timestamp <= ?
      GROUP BY category`,
     [startUtc, endUtc],
@@ -152,9 +128,9 @@ export async function getCategorySummarySince(
   const db = await getDb();
   return db.getAllAsync<CategorySummaryRow>(
     `SELECT category,
-            COALESCE(SUM(amount), 0) AS total,
+            COALESCE(SUM(share_paise), 0) / 100.0 AS total,
             COUNT(*) AS count
-     FROM expenses
+     FROM ledger_spending
      WHERE timestamp >= ?
      GROUP BY category`,
     [sinceUtc],
@@ -164,10 +140,11 @@ export async function getCategorySummarySince(
 /** All expenses in a category, newest first. */
 export async function getExpensesByCategory(
   category: string,
-): Promise<Expense[]> {
+): Promise<SpendingExpense[]> {
   const db = await getDb();
-  return db.getAllAsync<Expense>(
-    `SELECT * FROM expenses WHERE category = ? ORDER BY timestamp DESC`,
+  return db.getAllAsync<SpendingExpense>(
+    `SELECT e.*, s.share_paise FROM ledger_spending s JOIN expenses e ON e.id = s.expense_id
+     WHERE s.category = ? ORDER BY s.timestamp DESC, s.expense_id DESC`,
     [category],
   );
 }
@@ -179,10 +156,10 @@ export async function getAppBreakdown(
   const db = await getDb();
   return db.getAllAsync<AppBreakdownRow>(
     `SELECT app_name,
-            COALESCE(SUM(amount), 0) AS total,
+            COALESCE(SUM(s.share_paise), 0) / 100.0 AS total,
             COUNT(*) AS count
-     FROM expenses
-     WHERE category = ?
+     FROM ledger_spending s JOIN expenses e ON e.id = s.expense_id
+     WHERE s.category = ?
      GROUP BY app_name
      ORDER BY total DESC`,
     [category],
@@ -190,19 +167,29 @@ export async function getAppBreakdown(
 }
 
 /** Most recent expenses. */
-export async function getRecentExpenses(limit = 5): Promise<Expense[]> {
+export async function getRecentExpenses(limit = 5, offset = 0, range?: { startUtc: string; endUtc: string }): Promise<Expense[]> {
   const db = await getDb();
   return db.getAllAsync<Expense>(
-    `SELECT * FROM expenses ORDER BY timestamp DESC LIMIT ?`,
-    [limit],
+    `SELECT * FROM expenses WHERE remote_creator_id IS NULL ${range ? 'AND timestamp BETWEEN ? AND ?' : ''}
+     ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?`,
+    range ? [range.startUtc, range.endUtc, limit, offset] : [limit, offset],
   );
 }
 
 /** Delete an expense by ID. Returns true if a row was removed. */
 export async function deleteExpense(id: number): Promise<boolean> {
   const db = await getDb();
-  const result = await db.runAsync(`DELETE FROM expenses WHERE id = ?`, [id]);
-  return result.changes > 0;
+  const result = await db.runAsync(
+    `DELETE FROM expenses WHERE id = ? AND remote_creator_id IS NULL`, [id],
+  );
+  if (!result.changes) return false;
+  notifyLedgerChanged();
+  await recordActivityEvent({
+    eventType: 'settlement',
+    title: 'Expense removed',
+    body: 'The expense and its shares were removed from this ledger.',
+  }, db).catch(() => {});
+  return true;
 }
 
 export interface DailySpendRow {
@@ -216,13 +203,8 @@ export async function getDailySpendHeatmap(days = 84): Promise<DailySpendRow[]> 
   const db = await getDb();
   const offsetExpr = `-${Math.max(1, Math.floor(days))} days`;
   return db.getAllAsync<DailySpendRow>(
-    `SELECT substr(timestamp, 1, 10) AS day,
-            COALESCE(SUM(amount), 0) AS total,
-            COUNT(*) AS count
-     FROM expenses
-     WHERE timestamp >= datetime('now', ?)
-     GROUP BY substr(timestamp, 1, 10)
-     ORDER BY day ASC`,
+    `SELECT day, total_paise / 100.0 AS total, receipts AS count
+     FROM ledger_day_spending WHERE day >= date('now', ?) ORDER BY day ASC`,
     [offsetExpr],
   );
 }

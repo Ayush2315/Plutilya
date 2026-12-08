@@ -4,6 +4,8 @@ import {
   Text,
   TouchableOpacity,
   FlatList,
+  Platform,
+  RefreshControl,
   Modal,
   ScrollView,
   StyleSheet,
@@ -27,7 +29,7 @@ import {
   type GroupWithMembers,
 } from '../../src/db/groupsRepo';
 import { getGroupDuesSummary, type GroupDuesRow } from '../../src/db/splitsRepo';
-import { confirmAction } from '../../src/utils/dialogs';
+import { confirmAction, showNotice } from '../../src/utils/dialogs';
 import { shareText } from '../../src/utils/shareText';
 import type { Friend } from '../../src/types/models';
 import { useTheme, useThemedStyles } from '../../src/context/ThemeContext';
@@ -36,6 +38,10 @@ import { AvatarBadge } from '../../src/components/ui/AvatarBadge';
 import { EmptyState } from '../../src/components/ui/EmptyState';
 import { ViceScreen } from '../../src/components/ui/ViceArt';
 
+import { refreshSocialData, removeSharedGroupInvites } from '../../src/services/supabaseSync';
+import { usePullRefresh } from '../../src/components/ui/usePullRefresh';
+import { onActivityChanged } from '../../src/db/activityRepo';
+
 export default function GroupDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
@@ -43,7 +49,7 @@ export default function GroupDetailScreen() {
   const styles = useThemedStyles(createStyles);
   const groupId = Number(id);
 
-  const [group, setGroup] = useState<GroupWithMembers | null>(null);
+  const [group, setGroup] = useState<GroupWithMembers | null>();
   const [allFriends, setAllFriends] = useState<Friend[]>([]);
   const [showAddModal, setShowAddModal] = useState(false);
   const [dues, setDues] = useState<GroupDuesRow[]>([]);
@@ -60,11 +66,17 @@ export default function GroupDetailScreen() {
     setDues(d);
   }, [id, groupId]);
 
-  useFocusEffect(
-    useCallback(() => {
-      load();
-    }, [load]),
-  );
+  const sync = useCallback(() => refreshSocialData(true), []);
+  const { refresh, refreshing, webTouch } = usePullRefresh(load, sync);
+  useFocusEffect(useCallback(() => {
+    const reload = () => { void load().catch(() => {}); };
+    const syncVisible = () => { void refreshSocialData().catch(() => {}); };
+    reload();
+    syncVisible();
+    const unsubscribe = onActivityChanged(reload);
+    const poll = setInterval(syncVisible, 12000);
+    return () => { clearInterval(poll); unsubscribe(); };
+  }, [load]));
 
   function confirmRemoveMember(friend: Friend) {
     if (!group) return;
@@ -72,8 +84,13 @@ export default function GroupDetailScreen() {
       'Remove member?',
       `Remove "${friend.name}" from "${group.name}"?`,
       async () => {
-        await removeMemberFromGroup(group.id, friend.id);
-        load();
+        try {
+          await removeSharedGroupInvites(group.id, friend.id);
+          await removeMemberFromGroup(group.id, friend.id);
+          await load();
+        } catch (error) {
+          showNotice('Could not remove member', error instanceof Error ? error.message : 'Try again.');
+        }
       },
       'Remove',
     );
@@ -85,9 +102,15 @@ export default function GroupDetailScreen() {
 
   async function handleAddMember(friendId: number) {
     if (!group) return;
-    await addMemberToGroup(group.id, friendId);
-    setShowAddModal(false);
-    load();
+    try {
+      await addMemberToGroup(group.id, friendId);
+      setShowAddModal(false);
+      await load();
+      await refreshSocialData(true);
+      await load();
+    } catch {
+      showNotice('Could not send invitation', 'Pull to refresh to retry any saved invitation.');
+    }
   }
 
   function confirmDeleteGroup() {
@@ -96,22 +119,27 @@ export default function GroupDetailScreen() {
       'Delete group?',
       `Permanently delete "${group.name}"?`,
       async () => {
-        await deleteGroup(group.id);
-        router.back();
+        try {
+          await removeSharedGroupInvites(group.id);
+          await deleteGroup(group.id);
+          router.back();
+        } catch (error) {
+          showNotice('Could not delete group', error instanceof Error ? error.message : 'Try again.');
+        }
       },
     );
   }
 
   async function handleReminder(d: GroupDuesRow) {
-    const msg = `Yo ${d.friend_name}! 👋\nYou owe ₹${d.total_unsettled.toFixed(2)} from shared runs in "${group?.name ?? 'our group'}". Drop that check when free!\n\n🌴 _Sent via Plutilya_`;
-    await shareText(msg, `Due Reminder — ${d.friend_name}`);
+    const msg = `Hey ${d.friend_name}, your outstanding balance with me is ${formatINR(d.total_unsettled)}. Please check our shared expenses in Plutilya.`;
+    await shareText(msg, `Payment reminder for ${d.friend_name}`);
   }
 
   if (!group) {
     return (
       <ViceScreen>
         <View style={styles.center}>
-          <Text style={styles.muted}>Loading…</Text>
+          <Text style={styles.muted}>{group === null ? 'This group is no longer available.' : 'Loading…'}</Text>
         </View>
       </ViceScreen>
     );
@@ -125,6 +153,8 @@ export default function GroupDetailScreen() {
       <FlatList
         style={styles.container}
         contentContainerStyle={styles.content}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void refresh()} />}
+        {...webTouch}
         data={group.members}
         keyExtractor={(item) => String(item.id)}
         ListHeaderComponent={
@@ -138,13 +168,18 @@ export default function GroupDetailScreen() {
               <AvatarBadge name={group.name} size={56} />
               <Text style={styles.headerName}>{group.name}</Text>
               <Text style={styles.headerCount}>
-                {group.member_count} member{group.member_count !== 1 ? 's' : ''}
+                {group.member_count} other member{group.member_count !== 1 ? 's' : ''}
               </Text>
             </LinearGradient>
+            {Platform.OS === 'web' && (
+              <TouchableOpacity accessibilityRole="button" onPress={() => void refresh()} disabled={refreshing}>
+                <Text style={styles.addMemberBtnText}>{refreshing ? 'Refreshing…' : 'Refresh group'}</Text>
+              </TouchableOpacity>
+            )}
 
             {activeBalances.length > 0 && (
               <>
-                <Text style={styles.sectionTitle}>Squad Balances</Text>
+                <Text style={styles.sectionTitle}>Your balances with members</Text>
                 {activeBalances.map((d) => {
                   const friendOwesYou = d.total_unsettled > 0;
                   return (
@@ -159,8 +194,8 @@ export default function GroupDetailScreen() {
                           ]}
                         >
                           {friendOwesYou
-                            ? `Certified Broke 💀 · Owes ${formatINR(d.total_unsettled)}`
-                            : `Sugar Daddy 💸 · You owe ${formatINR(Math.abs(d.total_unsettled))}`}
+                            ? `Owes you ${formatINR(d.total_unsettled)}`
+                            : `You owe ${formatINR(Math.abs(d.total_unsettled))}`}
                         </Text>
                       </View>
                       {friendOwesYou && (
@@ -182,14 +217,14 @@ export default function GroupDetailScreen() {
               <View style={styles.allClearCard}>
                 <CheckCircle2 size={18} color={THEME.success} />
                 <Text style={styles.allClearText}>
-                  All settled — vibes immaculate ✨
+                  No outstanding balances with these members.
                 </Text>
               </View>
             )}
 
             <View style={styles.sectionRow}>
               <Text style={styles.sectionTitle}>Members</Text>
-              {nonMembers.length > 0 && (
+              {!group.remote_creator_id && nonMembers.length > 0 && (
                 <TouchableOpacity
                   style={styles.addMemberBtn}
                   onPress={() => setShowAddModal(true)}
@@ -210,8 +245,10 @@ export default function GroupDetailScreen() {
         }
         renderItem={({ item }) => {
           const bal = duesByMember.get(item.id) ?? 0;
-          const label =
-            bal > 0.005
+          const label = item.invite_status === 'queued' ? 'Waiting to send'
+            : item.invite_status === 'pending' ? 'Invite pending'
+            : item.invite_status === 'declined' ? 'Invite declined'
+            : bal > 0.005
               ? `Owes ${formatINR(bal, false)}`
               : bal < -0.005
                 ? `You owe ${formatINR(Math.abs(bal), false)}`
@@ -229,7 +266,7 @@ export default function GroupDetailScreen() {
               <View style={styles.memberInfo}>
                 <Text style={styles.memberName}>{item.name}</Text>
                 <Text style={styles.memberPhone}>
-                  {item.phone_number || 'No phone number'}
+                  {item.username ? `@${item.username}` : label}
                 </Text>
               </View>
               <View
@@ -242,23 +279,23 @@ export default function GroupDetailScreen() {
                   {label}
                 </Text>
               </View>
-              <TouchableOpacity
+              {!group.remote_creator_id && <TouchableOpacity
                 style={styles.removeBtn}
                 onPress={() => confirmRemoveMember(item)}
               >
                 <X size={15} color={THEME.danger} />
-              </TouchableOpacity>
+              </TouchableOpacity>}
             </View>
           );
         }}
         ListFooterComponent={
-          <TouchableOpacity
+          !group.remote_creator_id ? <TouchableOpacity
             style={styles.deleteGroupBtn}
             onPress={confirmDeleteGroup}
           >
             <Trash2 size={16} color={THEME.danger} />
             <Text style={styles.deleteGroupBtnText}>Delete Group</Text>
-          </TouchableOpacity>
+          </TouchableOpacity> : undefined
         }
       />
       <Modal

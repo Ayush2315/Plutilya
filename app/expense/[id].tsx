@@ -4,6 +4,9 @@ import {
   Text,
   TouchableOpacity,
   ScrollView,
+  Platform,
+  Pressable,
+  RefreshControl,
   StyleSheet,
 } from 'react-native';
 import { useLocalSearchParams, useRouter, useFocusEffect } from 'expo-router';
@@ -14,13 +17,15 @@ import {
   Check,
   Clock,
   Receipt,
+  Pencil,
   Trash2,
   X,
 } from 'lucide-react-native';
 import { CATEGORY_MAP } from '../../src/constants/categories';
 import { deleteExpense, markExpenseAsPaid } from '../../src/db/expensesRepo';
 import { getExpenseById, getItemsByExpenseId } from '../../src/db/itemsRepo';
-import { getAllFriends } from '../../src/db/groupsRepo';
+import { getItemPayments, type ItemPayment } from '../../src/db/itemPaymentsRepo';
+import { getApprovedFriendNames } from '../../src/db/groupsRepo';
 import {
   claimFriendSplitPaid,
   getDetailedSplitsByExpenseId,
@@ -29,13 +34,13 @@ import {
   toggleFriendExpenseSettled,
   type FriendSplitSummary,
 } from '../../src/db/splitsRepo';
-import { respondToIncomingSplitInCloud } from '../../src/services/supabaseSync';
+import { onSyncChanged, refreshCloudIfStale, respondToIncomingSplitInCloud, syncWithSupabase } from '../../src/services/supabaseSync';
 import { useAuth } from '../../src/context/AuthContext';
 import { formatSplitShareMessage } from '../../src/services/splitEngine';
 import { recordAppCheckinAndEvaluate } from '../../src/services/achievementsEngine';
 import { useViceFeedback } from '../../src/context/ViceFeedbackContext';
 import { shareText } from '../../src/utils/shareText';
-import { confirmAction } from '../../src/utils/dialogs';
+import { confirmAction, showNotice } from '../../src/utils/dialogs';
 import { formatFullDateTime } from '../../src/utils/dateUtils';
 import type { Expense, ExpenseItem, Friend } from '../../src/types/models';
 import { useTheme, useThemedStyles } from '../../src/context/ThemeContext';
@@ -46,6 +51,9 @@ import {
 } from '../../src/theme/theme';
 import { CategoryIcon } from '../../src/components/ui/CategoryIcon';
 import { AvatarBadge } from '../../src/components/ui/AvatarBadge';
+import { ItemPaymentsPanel } from '../../src/components/ui/ItemPaymentsPanel';
+import { LedgerAction } from '../../src/components/ui/LedgerUI';
+import { usePullRefresh } from '../../src/components/ui/usePullRefresh';
 import { ViceCardArt, ViceGlassCard, ViceScreen } from '../../src/components/ui/ViceArt';
 import { FadeSlideIn, ShimmerSweep, SpringButton } from '../../src/components/ui/Motion';
 
@@ -66,29 +74,55 @@ export default function ExpenseDetailScreen() {
   const expenseId = Number(id);
 
   const [expense, setExpense] = useState<Expense | null>(null);
+  const [expenseLoaded, setExpenseLoaded] = useState(false);
   const [items, setItems] = useState<ExpenseItem[]>([]);
   const [splits, setSplits] = useState<FriendSplitSummary[]>([]);
-  const [friends, setFriends] = useState<Friend[]>([]);
+  const [itemPayments, setItemPayments] = useState<ItemPayment[]>([]);
+  const [friends, setFriends] = useState<Pick<Friend, 'id' | 'name'>[]>([]);
   const [viewAsParticipant, setViewAsParticipant] = useState(false);
+  const [respondingToSplit, setRespondingToSplit] = useState(false);
 
   const load = useCallback(async () => {
     if (!id) return;
-    const [exp, itms, sp, allF] = await Promise.all([
+    const [exp, itms, sp, allF, payments] = await Promise.all([
       getExpenseById(expenseId),
       getItemsByExpenseId(expenseId),
       getSplitsByExpenseId(expenseId),
-      getAllFriends(),
+      getApprovedFriendNames(),
+      getItemPayments(expenseId),
     ]);
     setExpense(exp);
+    setExpenseLoaded(true);
     setItems(itms);
     setSplits(sp);
     setFriends(allF);
+    setItemPayments(payments);
   }, [id, expenseId]);
+  const { refresh, refreshing, webTouch } = usePullRefresh(load, user?.cloud_user_id ? syncWithSupabase : undefined);
+
+  async function handleSharedExpenseDecision(approve: boolean) {
+    if (respondingToSplit) return;
+    const split = splits.find((entry) => entry.approval_status === 'pending' && entry.remote_split_id);
+    setRespondingToSplit(true);
+    try {
+      const reference = itemPayments.some((payment) => payment.needs_response) && expense?.sync_id
+        ? `items_${expense.sync_id}` : split?.remote_split_id ?? null;
+      await respondToIncomingSplitInCloud(expenseId, reference, approve);
+      await load();
+    } catch (error) {
+      showNotice('Response not saved', error instanceof Error ? error.message : 'Please try again.');
+    } finally {
+      setRespondingToSplit(false);
+    }
+  }
 
   useFocusEffect(
     useCallback(() => {
-      load();
-    }, [load]),
+      const reload = () => { void load().catch(() => {}); };
+      reload();
+      if (user?.cloud_user_id) void refreshCloudIfStale(user).catch(() => {});
+      return onSyncChanged(reload);
+    }, [load, user]),
   );
 
   const handleToggleSettled = useCallback(
@@ -108,14 +142,18 @@ export default function ExpenseDetailScreen() {
       }
       void load();
     },
-    [celebrateSecrets, expenseId, load],
+    [celebrateSecrets, expenseId, load, user?.id],
   );
 
   const handleClaimPaid = useCallback(
     async (friendId: number) => {
       const label = user ? `@${user.username}` : 'Participant';
-      await claimFriendSplitPaid(expenseId, friendId, label);
-      void load();
+      try {
+        await claimFriendSplitPaid(expenseId, friendId, label);
+        await load();
+      } catch (error) {
+        showNotice('Payment claim failed', error instanceof Error ? error.message : 'Please try again.');
+      }
     },
     [expenseId, load, user],
   );
@@ -136,7 +174,7 @@ export default function ExpenseDetailScreen() {
       }
       void load();
     },
-    [celebrateSecrets, expenseId, load],
+    [celebrateSecrets, expenseId, load, user?.id],
   );
 
   const handleMarkExpensePaid = useCallback(async () => {
@@ -146,6 +184,14 @@ export default function ExpenseDetailScreen() {
 
   async function handleShare() {
     if (!expense) return;
+    if (itemPayments.length) {
+      const listed = items.filter((item) => !item.is_summary).map((item) =>
+        `${item.quantity} × ${item.item_name} · ${formatINR(item.quantity * item.unit_price)}${item.payer_label ? ` · Paid by ${item.payer_label}` : ''}`);
+      const shares = itemPayments.filter((entry) => entry.your_role !== 'self').map((entry) =>
+        `${entry.item_name}: ${entry.debtor_label} → ${entry.payer_label} · ${formatINR(entry.share_amount)}`);
+      await shareText([`${expense.merchant} · ${formatINR(expense.amount)}`, ...listed, '', ...shares].join('\n'), 'Itemized bill');
+      return;
+    }
     const detailed = await getDetailedSplitsByExpenseId(expenseId);
     const paidByFriend = expense.paid_by_friend_id
       ? friends.find((f) => f.id === expense.paid_by_friend_id)?.name ?? 'Friend'
@@ -166,7 +212,7 @@ export default function ExpenseDetailScreen() {
     return (
       <ViceScreen>
         <View style={styles.center}>
-          <Text style={styles.muted}>Loading…</Text>
+          <Text style={styles.muted}>{expenseLoaded ? 'This expense is no longer available.' : 'Loading…'}</Text>
         </View>
       </ViceScreen>
     );
@@ -174,11 +220,14 @@ export default function ExpenseDetailScreen() {
 
   const cat = CATEGORY_MAP[expense.category];
   const catTheme = getCatTheme(expense.category);
-  const itemsTotal = items.reduce((s, i) => s + i.unit_price * i.quantity, 0);
+  const receiptItems = items.filter((item) => !item.is_summary);
+  const itemPayers = new Map(itemPayments.map((payment) => [payment.expense_item_id, payment.payer_label]));
+  const itemsTotal = receiptItems.reduce((s, i) => s + i.unit_price * i.quantity, 0);
   const diff = expense.amount - itemsTotal;
   const isUnpaidSpend = expense.payment_state === 'unpaid';
   const isImmutableSpend = Boolean(expense.is_immutable);
-  const payerName = isUnpaidSpend
+  const itemized = itemPayments.length > 0;
+  const payerName = itemized ? 'See payers on each item' : isUnpaidSpend
     ? 'No One Paid Yet'
     : expense.paid_by_friend_id
       ? friends.find((f) => f.id === expense.paid_by_friend_id)?.name ?? 'Friend'
@@ -190,11 +239,19 @@ export default function ExpenseDetailScreen() {
     !isRemoteReceived &&
     (expense.created_by_user_id == null ||
       user?.id === expense.created_by_user_id);
+  const approvedShares = isRemoteReceived
+    ? splits.filter((split) => split.direction === 'i_owe' && split.approval_status === 'accepted')
+    : [];
+  const personalShare = isOwner || itemized ? expense.personal_share : approvedShares.length > 0
+    ? approvedShares.reduce((paise, split) => paise + Math.round(split.total_owed * 100), 0) / 100
+    : null;
   const actingAsCreator = isOwner && !viewAsParticipant;
+  const needsItemReview = isRemoteReceived && itemPayments.some((payment) => payment.needs_response);
 
   return (
     <ViceScreen>
-      <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+      <ScrollView style={styles.container} contentContainerStyle={styles.content}
+        {...webTouch} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void refresh()} />}>
         {/* ── Hero Header ─────────────────────────── */}
         <FadeSlideIn delay={0}>
           <LinearGradient
@@ -207,6 +264,9 @@ export default function ExpenseDetailScreen() {
             <ShimmerSweep />
             <CategoryIcon category={expense.category} size="lg" />
             <Text style={styles.headerAmount}>{formatINR(expense.amount)}</Text>
+            {personalShare != null && (
+              <Text style={{ color: THEME.textPrimary }}>Your share {formatINR(personalShare)}</Text>
+            )}
             <Text style={styles.headerMerchant}>{expense.merchant}</Text>
             <View style={styles.pillRow}>
               <View style={styles.sourcePill}>
@@ -225,7 +285,7 @@ export default function ExpenseDetailScreen() {
                   ]}
                 >
                   <Text style={[styles.sourcePillText, { color: THEME.yellow }]}>
-                    IMMUTABLE · CREATOR-ONLY SETTLE
+                    {itemized ? 'Separate balance' : 'IMMUTABLE · CREATOR-ONLY SETTLE'}
                   </Text>
                 </View>
               ) : null}
@@ -243,7 +303,7 @@ export default function ExpenseDetailScreen() {
                     No One Paid Yet
                   </Text>
                 </View>
-              ) : expense.paid_by_friend_id ? (
+              ) : (expense.paid_by_friend_id || itemized) ? (
                 <View
                   style={[
                     styles.sourcePill,
@@ -254,7 +314,7 @@ export default function ExpenseDetailScreen() {
                   ]}
                 >
                   <Text style={[styles.sourcePillText, { color: THEME.warning }]}>
-                    Paid by {payerName}
+                    {itemized ? payerName : `Paid by ${payerName}`}
                   </Text>
                 </View>
               ) : null}
@@ -279,22 +339,16 @@ export default function ExpenseDetailScreen() {
                 <View style={styles.approvalBtnRow}>
                   <TouchableOpacity
                     style={styles.approveBtn}
-                    onPress={async () => {
-                      const rs = splits.find((s) => s.remote_split_id)?.remote_split_id ?? null;
-                      await respondToIncomingSplitInCloud(expense.id, rs, true);
-                      void load();
-                    }}
+                    disabled={respondingToSplit}
+                    onPress={() => void handleSharedExpenseDecision(true)}
                   >
                     <Check size={14} color={THEME.mintInk} />
                     <Text style={styles.approveBtnText}>Approve Split</Text>
                   </TouchableOpacity>
                   <TouchableOpacity
                     style={styles.approvalDeclineBtn}
-                    onPress={async () => {
-                      const rs = splits.find((s) => s.remote_split_id)?.remote_split_id ?? null;
-                      await respondToIncomingSplitInCloud(expense.id, rs, false);
-                      void load();
-                    }}
+                    disabled={respondingToSplit}
+                    onPress={() => void handleSharedExpenseDecision(false)}
                   >
                     <X size={14} color={THEME.danger} />
                     <Text style={styles.approvalDeclineBtnText}>Decline / Dispute</Text>
@@ -304,6 +358,11 @@ export default function ExpenseDetailScreen() {
             ) : null}
           </LinearGradient>
         </FadeSlideIn>
+
+        {isOwner && (
+          <LedgerAction secondary icon={<Pencil size={17} color={THEME.textPrimary} />}
+            onPress={() => router.push(`/expense/${expense.id}/edit`)}>Edit expense</LedgerAction>
+        )}
 
         {/* ── Metadata Card ───────────────────────── */}
         <FadeSlideIn delay={60}>
@@ -321,18 +380,21 @@ export default function ExpenseDetailScreen() {
         </FadeSlideIn>
 
         {/* ── Receipt-Style Itemized Card ─────────── */}
-        {items.length > 0 && (
+        {receiptItems.length > 0 && (
           <>
             <View style={styles.sectionHeaderRow}>
               <Receipt size={15} color={THEME.primaryGlow} />
               <Text style={styles.sectionTitle}>Receipt Breakdown</Text>
             </View>
             <View style={styles.receiptCard}>
-              {items.map((item) => (
+              {receiptItems.map((item) => {
+                const itemPayer = item.payer_label || itemPayers.get(item.id);
+                return (
                 <View key={item.id} style={styles.itemRow}>
-                  <Text style={styles.itemName} numberOfLines={1}>
-                    {item.item_name}
-                  </Text>
+                  <View style={styles.itemNameBox}>
+                    <Text style={styles.itemName}>{item.item_name}</Text>
+                    {itemPayer && <Text style={styles.muted}>Paid by {itemPayer}</Text>}
+                  </View>
                   <Text style={styles.itemCalc}>
                     {item.quantity} × ₹{item.unit_price}
                   </Text>
@@ -340,7 +402,8 @@ export default function ExpenseDetailScreen() {
                     {formatINR(item.unit_price * item.quantity, false)}
                   </Text>
                 </View>
-              ))}
+                );
+              })}
 
               <View style={styles.dashedDivider} />
 
@@ -373,6 +436,33 @@ export default function ExpenseDetailScreen() {
                 <Text style={styles.grandValue}>{formatINR(expense.amount)}</Text>
               </View>
             </View>
+          </>
+        )}
+
+        {itemized && (
+          <>
+            {needsItemReview && (
+              <View style={styles.approvalBanner}>
+                <Text style={styles.approvalTitle}>Review your item shares</Text>
+                <View style={styles.approvalBtnRow}>
+                  <TouchableOpacity accessibilityRole="button" style={styles.approveBtn} disabled={respondingToSplit}
+                    onPress={() => void handleSharedExpenseDecision(true)}>
+                    <Text style={styles.approveBtnText}>Approve items</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity accessibilityRole="button" style={styles.approvalDeclineBtn} disabled={respondingToSplit}
+                    onPress={() => void handleSharedExpenseDecision(false)}>
+                    <Text style={styles.approvalDeclineBtnText}>Decline items</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            )}
+            <ItemPaymentsPanel payments={itemPayments} onChange={load} />
+            <SpringButton onPress={handleShare} style={{ marginTop: 10 }}>
+              <View style={styles.shareBtn}>
+                <Share2 size={16} color="#FFFFFF" />
+                <Text style={styles.shareBtnText}>Share itemized bill</Text>
+              </View>
+            </SpringButton>
           </>
         )}
 
@@ -418,7 +508,7 @@ export default function ExpenseDetailScreen() {
         )}
 
         {/* ── Split Nav Button ────────────────────── */}
-        <SpringButton
+        {isOwner && !itemized && !splits.some((split) => split.remote_split_id) ? <SpringButton
           onPress={() =>
             router.push(`/split/${expense.id}` as `/split/${string}`)
           }
@@ -430,15 +520,15 @@ export default function ExpenseDetailScreen() {
               {splits.length > 0 ? 'Re-Split with Friends' : 'Split with Friends'}
             </Text>
           </View>
-        </SpringButton>
+        </SpringButton> : null}
 
         {isOwner ? (
           <TouchableOpacity
             style={styles.deleteSpendBtn}
             onPress={() => {
               confirmAction(
-                'Delete Spend?',
-                `Delete "${expense.merchant}" (${formatINR(expense.amount)}) and all its splits?`,
+                'Remove expense?',
+                `Remove "${expense.merchant}" and its shares? A shared bill will be withdrawn from other devices after sync.`,
                 async () => {
                   await deleteExpense(expense.id);
                   if (router.canGoBack()) router.back();
@@ -448,9 +538,13 @@ export default function ExpenseDetailScreen() {
             }}
           >
             <Trash2 size={14} color={THEME.danger} />
-            <Text style={styles.deleteSpendText}>Delete Spend</Text>
+            <Text style={styles.deleteSpendText}>Remove expense</Text>
           </TouchableOpacity>
         ) : null}
+        {Platform.OS === 'web' && user?.cloud_user_id &&
+          <Pressable accessibilityRole="button" disabled={refreshing} style={styles.refreshButton} onPress={() => void refresh()}>
+            <Text style={styles.muted}>{refreshing ? 'Refreshing…' : 'Refresh receipt'}</Text>
+          </Pressable>}
       </ScrollView>
     </ViceScreen>
   );
@@ -566,7 +660,7 @@ const MemoSplitRow = memo(function MemoSplitRow({
         <View style={styles.pendingPill}>
           <Text style={styles.pendingPillText}>Pending Confirm</Text>
         </View>
-      ) : isImmutable ? (
+      ) : s.approval_status !== 'accepted' ? null : isImmutable ? (
         <View style={styles.pendingPill}>
           <Text style={styles.pendingPillText}>Creator Only</Text>
         </View>
@@ -700,12 +794,11 @@ const createStyles = (THEME: AppTheme) =>
       paddingVertical: 8,
     },
     itemName: {
-      flex: 1,
       color: THEME.textPrimary,
       fontSize: 13,
       fontWeight: '600',
-      marginRight: 8,
     },
+    itemNameBox: { flex: 1, minWidth: 0, marginRight: 8, gap: 2 },
     itemCalc: {
       ...TABULAR_NUMS,
       color: THEME.textMuted,
@@ -869,6 +962,7 @@ const createStyles = (THEME: AppTheme) =>
       borderColor: THEME.ctaBorder,
     },
     splitNavBtnText: { color: THEME.yellowInk, fontSize: 14, fontWeight: '900' },
+  refreshButton: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   deleteSpendBtn: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -117,9 +117,10 @@ export function startGoogleOAuth(options: {
   }
 
   const redirectUri = window.location.origin;
+  const useIsolatedSupabaseFlow = window.crossOriginIsolated && Boolean(sbUrl && sbKey) && options.supabaseGoogleEnabled !== false;
 
   // Path A: Direct Google Web Client ID
-  if (clientId) {
+  if (clientId && !useIsolatedSupabaseFlow) {
     const state = Math.random().toString(36).slice(2, 12);
     const authUrl =
       'https://accounts.google.com/o/oauth2/v2/auth?' +
@@ -172,6 +173,13 @@ export function startGoogleOAuth(options: {
         provider: 'google',
         redirect_to: redirectUri,
       }).toString();
+
+    // COOP isolation retains the SQLite worker but severs a cross-origin popup.
+    // The same-tab callback is consumed by AuthContext after the redirect.
+    if (useIsolatedSupabaseFlow) {
+      window.location.assign(authorizeUrl);
+      return Promise.resolve({ status: 'redirecting' });
+    }
 
     return runPopupOrRedirect(
       authorizeUrl,
@@ -234,7 +242,7 @@ async function runNativeSupabaseGoogleOAuth(params: {
       return {
         status: 'error',
         message:
-          'Google Sign-In returned without an access token. Ensure plutilya://** is listed in Supabase Redirect URLs.',
+          'Google sign-in did not return a session. Check the app’s callback URL in Supabase.',
       };
     }
 

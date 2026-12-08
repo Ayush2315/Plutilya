@@ -2,7 +2,7 @@
   "expo": {
     "name": "Plutilya",
     "slug": "plutilya",
-    "version": "1.0.0",
+    "version": "1.0.2",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -12,6 +12,7 @@
     },
     "android": {
       "package": "com.plutilya.app",
+      "versionCode": 3,
       "blockedPermissions": [
         "android.permission.BIND_NOTIFICATION_LISTENER_SERVICE",
         "android.permission.SYSTEM_ALERT_WINDOW",
@@ -30,12 +31,24 @@
     },
     "web": {
       "bundler": "metro",
-      "output": "single",
+      "output": "server",
       "favicon": "./assets/favicon.png"
     },
     "plugins": [
       "expo-sqlite",
-      "expo-router",
+      [
+        "expo-router",
+        {
+          "headers": {
+            "Cross-Origin-Opener-Policy": "same-origin",
+            "Cross-Origin-Embedder-Policy": "credentialless",
+            "X-Content-Type-Options": "nosniff",
+            "X-Frame-Options": "DENY",
+            "Referrer-Policy": "no-referrer",
+            "Permissions-Policy": "camera=(self), microphone=(), geolocation=()"
+          }
+        }
+      ],
       "expo-status-bar",
       "expo-sharing",
       "expo-notifications",

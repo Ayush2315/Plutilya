@@ -22,6 +22,7 @@ import {
   Lock,
   Phone,
   QrCode,
+  Settings,
   ShieldCheck,
   TrendingDown,
   TrendingUp,
@@ -47,6 +48,7 @@ import { formatINR, MONO_FONT, TABULAR_NUMS, type AppTheme } from '../../src/the
 import { showNotice } from '../../src/utils/dialogs';
 import { AvatarBadge } from '../../src/components/ui/AvatarBadge';
 import { ViceScreen } from '../../src/components/ui/ViceArt';
+import { LedgerAction } from '../../src/components/ui/LedgerUI';
 
 async function pickCompressedImageUri(aspect: [number, number] = [1, 1]): Promise<string | null> {
   const res = await ImagePicker.launchImageLibraryAsync({
@@ -330,6 +332,12 @@ export default function ProfileScreen() {
 
               <Text style={styles.nameText}>{displayName}</Text>
               <Text style={styles.handleText}>{handleLabel}</Text>
+              {isMe && (
+                <View style={{ marginTop: 10 }}>
+                  <LedgerAction secondary onPress={() => router.push('/settings')}
+                    icon={<Settings size={17} color={THEME.textPrimary} />}>Settings</LedgerAction>
+                </View>
+              )}
 
               <View style={styles.privacyBadgeRow}>
                 <View
@@ -557,7 +565,7 @@ export default function ProfileScreen() {
                     <Text style={styles.label}>SEPARATE IMMUTABLE SPENDS</Text>
                     {friendSummary.immutableSpends.map((sp) => (
                       <TouchableOpacity
-                        key={sp.expense_id}
+                        key={`${sp.expense_id}-${sp.direction}-${sp.is_settled}`}
                         style={styles.immRow}
                         onPress={() =>
                           router.push(`/expense/${sp.expense_id}` as `/expense/${string}`)

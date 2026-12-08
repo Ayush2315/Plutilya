@@ -1,10 +1,12 @@
 import type * as SQLite from 'expo-sqlite';
-import { openPlutilyaDb } from './dbClient';
-import { getSetting, setSetting } from './settingsRepo';
+import { openIdentityDb } from './dbClient';
+import { getSettings, setSetting } from './settingsRepo';
 import {
   deriveUsernameSuggestion,
   hashPassword,
   normalizeUsername,
+  normalizeIndianMobile,
+  usernameIdentity,
   sanitizeImageUri,
   sanitizePhoneNumber,
   sanitizeText,
@@ -14,7 +16,6 @@ import {
   verifyPassword,
 } from '../utils/authValidation';
 
-const DB_NAME = 'plutilya.db';
 export const AUTH_USER_ID_KEY = 'auth_user_id';
 export const AUTH_GUEST_KEY = 'auth_guest_mode';
 export const GOOGLE_CLIENT_ID_KEY = 'google_oauth_client_id';
@@ -45,7 +46,7 @@ interface UserRow extends UserAccount {
 let _usersTableEnsured = false;
 
 async function getDb(): Promise<SQLite.SQLiteDatabase> {
-  const db = await openPlutilyaDb();
+  const db = await openIdentityDb();
   if (!_usersTableEnsured) {
     await db.execAsync(`
       CREATE TABLE IF NOT EXISTS users (
@@ -87,12 +88,12 @@ export async function isUsernameAvailable(
   const db = await getDb();
   const rows = excludeUserId
     ? await db.getAllAsync<{ id: number }>(
-        `SELECT id FROM users WHERE username = ? AND id != ?`,
-        [check.normalized, excludeUserId],
+        `SELECT id FROM users WHERE replace(lower(username), '_', '') = ? AND id != ?`,
+        [usernameIdentity(check.normalized), excludeUserId],
       )
     : await db.getAllAsync<{ id: number }>(
-        `SELECT id FROM users WHERE username = ?`,
-        [check.normalized],
+        `SELECT id FROM users WHERE replace(lower(username), '_', '') = ?`,
+        [usernameIdentity(check.normalized)],
       );
   return rows.length === 0;
 }
@@ -278,10 +279,10 @@ export async function upsertVerifiedCloudUser(params: {
        SET username = ?,
            display_name = ?,
            password_hash = COALESCE(?, password_hash),
-           phone_number = COALESCE(?, phone_number),
-           payment_qr_uri = COALESCE(?, payment_qr_uri),
-           avatar_url = COALESCE(?, avatar_url),
-           bio = COALESCE(?, bio),
+           phone_number = ?,
+           payment_qr_uri = ?,
+           avatar_url = ?,
+           bio = ?,
            is_public = ?,
            email_verified = 1,
            cloud_user_id = ?
@@ -469,6 +470,7 @@ export async function updateUserProfile(
     bio?: string | null;
     isPublic?: boolean;
   },
+  beforeSave?: (user: UserAccount) => Promise<void>,
 ): Promise<UserAccount> {
   const current = await findUserById(userId);
   if (!current) throw new Error('Account not found.');
@@ -489,8 +491,9 @@ export async function updateUserProfile(
 
   const nextPhone =
     updates.phoneNumber !== undefined
-      ? sanitizePhoneNumber(updates.phoneNumber ?? '') || null
+      ? normalizeIndianMobile(updates.phoneNumber ?? '')
       : current.phone_number;
+  if (updates.phoneNumber?.trim() && !nextPhone) throw new Error('Enter a valid Indian mobile number.');
 
   const nextQr =
     updates.paymentQrUri !== undefined
@@ -511,6 +514,11 @@ export async function updateUserProfile(
     updates.isPublic !== undefined ? (updates.isPublic ? 1 : 0) : current.is_public ?? 1;
 
   const db = await getDb();
+  await beforeSave?.({
+    ...current,
+    username: nextUsername, display_name: nextDisplay, phone_number: nextPhone,
+    payment_qr_uri: nextQr, avatar_url: nextAvatar, bio: nextBio, is_public: nextPublic,
+  });
   await db.runAsync(
     `UPDATE users
      SET username = ?, display_name = ?, phone_number = ?, payment_qr_uri = ?,
@@ -544,11 +552,11 @@ export async function getAuthSessionState(): Promise<{
   isGuest: boolean;
   googleClientId: string | null;
 }> {
-  const [rawUserId, rawGuest, googleClientId] = await Promise.all([
-    getSetting(AUTH_USER_ID_KEY),
-    getSetting(AUTH_GUEST_KEY),
-    getSetting(GOOGLE_CLIENT_ID_KEY),
-  ]);
+  const {
+    [AUTH_USER_ID_KEY]: rawUserId,
+    [AUTH_GUEST_KEY]: rawGuest,
+    [GOOGLE_CLIENT_ID_KEY]: googleClientId,
+  } = await getSettings(AUTH_USER_ID_KEY, AUTH_GUEST_KEY, GOOGLE_CLIENT_ID_KEY);
 
   if (rawUserId) {
     const parsedId = Number(rawUserId);

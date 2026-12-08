@@ -1,5 +1,3 @@
-import type { ExpenseSource } from '../types/models';
-
 // ─── Parsed result ───────────────────────────────────────────────────
 export interface ParsedTransaction {
   amount: number;

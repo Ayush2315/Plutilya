@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback } from 'react';
 import {
   View,
   Text,
@@ -12,7 +12,6 @@ import {
 } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import {
-  Activity,
   AtSign,
   Bell,
   Clock,
@@ -32,42 +31,36 @@ import {
 import {
   parseTransactionMessage,
   type ParsedTransaction,
-} from '../../src/services/smsParser';
-import { SAMPLE_MESSAGES } from '../../src/services/smsParser.samples';
-import { CATEGORY_MAP } from '../../src/constants/categories';
-import { addExpense } from '../../src/db/expensesRepo';
-import { getSetting, setSetting } from '../../src/db/settingsRepo';
+} from '../src/services/smsParser';
+import { SAMPLE_MESSAGES } from '../src/services/smsParser.samples';
+import { CATEGORY_MAP } from '../src/constants/categories';
+import { addExpense } from '../src/db/expensesRepo';
+import { getLedgerSetting, getSetting, setLedgerSetting, setSetting } from '../src/db/settingsRepo';
 import {
   configureDueReminder,
   getSavedDueReminderCadence,
   sendTestDueNotification,
   type ReminderCadence,
-} from '../../src/services/reminderService';
-import { exportExpensesToCsv } from '../../src/services/csvExport';
-import {
-  getAllActivityEvents,
-  onActivityChanged,
-  type ActivityEventRow,
-} from '../../src/db/activityRepo';
-import { PLUTILYA_APK_URL } from '../../src/constants/appLinks';
-import { formatRelativeTime } from '../../src/utils/dateUtils';
+} from '../src/services/reminderService';
+import { exportExpensesToCsv } from '../src/services/csvExport';
+import { PLUTILYA_APK_URL } from '../src/constants/appLinks';
 import * as Linking from 'expo-linking';
 import {
   getSupabaseConfig,
-  saveSupabaseConfig,
-  signInCloudAccount,
-  signOutCloudAccount,
+  getLedgerSyncStatus,
+  onSyncChanged,
   syncWithSupabase,
-  testSupabaseConnection,
   type SupabaseConfigState,
-} from '../../src/services/supabaseSync';
-import { showNotice } from '../../src/utils/dialogs';
-import { useViceFeedback } from '../../src/context/ViceFeedbackContext';
-import * as NotificationListener from '../../modules/notification-listener';
-import { useAuth } from '../../src/context/AuthContext';
-import { useTheme, useThemedStyles } from '../../src/context/ThemeContext';
-import { TABULAR_NUMS, formatINR, type AppTheme } from '../../src/theme/theme';
-import { ViceScreen } from '../../src/components/ui/ViceArt';
+} from '../src/services/supabaseSync';
+import { confirmAction, showNotice } from '../src/utils/dialogs';
+import { importGuestReceipts } from '../src/db/ledgerWorkspace';
+import { onLedgerChanged } from '../src/db/dbClient';
+import { useViceFeedback } from '../src/context/ViceFeedbackContext';
+import * as NotificationListener from '../modules/notification-listener';
+import { useAuth } from '../src/context/AuthContext';
+import { useTheme, useThemedStyles } from '../src/context/ThemeContext';
+import { TABULAR_NUMS, formatINR, type AppTheme } from '../src/theme/theme';
+import { ViceScreen } from '../src/components/ui/ViceArt';
 
 const GEMINI_KEY_SETTING = 'gemini_api_key';
 
@@ -83,15 +76,11 @@ export default function SettingsScreen() {
   const { tab: paramTab } = useLocalSearchParams<{ tab?: string }>();
   const {
     user,
-    googleClientId,
     updateProfile,
-    saveGoogleClientId,
     signOut,
   } = useAuth();
   const { theme: THEME, isDark, setThemeMode, getCatTheme } = useTheme();
   const styles = useThemedStyles(createStyles);
-  const pillStyles = useThemedStyles(createPillStyles);
-  const rowStyles = useThemedStyles(createRowStyles);
   const { triggerViceTap } = useViceFeedback();
   const [notifAvailable] = useState(NotificationListener.isAvailable);
   const [notifPermission, setNotifPermission] = useState(false);
@@ -105,49 +94,46 @@ export default function SettingsScreen() {
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [hasSavedKey, setHasSavedKey] = useState(false);
 
-  const [usernameDraft, setUsernameDraft] = useState(user?.username ?? '');
-  const [displayNameDraft, setDisplayNameDraft] = useState(user?.display_name ?? '');
-  const [googleIdDraft, setGoogleIdDraft] = useState(googleClientId ?? '');
+  const [profileDraft, setProfileDraft] = useState<{
+    userId: number;
+    username?: string;
+    displayName?: string;
+  } | null>(null);
+  const draft = profileDraft?.userId === user?.id ? profileDraft : null;
+  const usernameDraft = draft?.username ?? user?.username ?? '';
+  const displayNameDraft = draft?.displayName ?? user?.display_name ?? '';
   const [savingProfile, setSavingProfile] = useState(false);
-
-  // ── Cloud Sync (Supabase) state ──────────────
   const [cloudCfg, setCloudCfg] = useState<SupabaseConfigState | null>(null);
-  const [sbUrlDraft, setSbUrlDraft] = useState('');
-  const [sbKeyDraft, setSbKeyDraft] = useState('');
-  const [sbEmailDraft, setSbEmailDraft] = useState(user?.email ?? '');
-  const [sbPassDraft, setSbPassDraft] = useState('');
   const [syncingCloud, setSyncingCloud] = useState(false);
-
-  useEffect(() => {
-    setUsernameDraft(user?.username ?? '');
-    setDisplayNameDraft(user?.display_name ?? '');
-  }, [user]);
-
-  useEffect(() => {
-    setGoogleIdDraft(googleClientId ?? '');
-  }, [googleClientId]);
+  const [syncStatus, setSyncStatus] = useState<Awaited<ReturnType<typeof getLedgerSyncStatus>> | null>(null);
+  const [importingGuest, setImportingGuest] = useState(false);
+  const userId = user?.id;
 
   const [inputText, setInputText] = useState('');
   const [result, setResult] = useState<ParsedTransaction | null | undefined>(
     undefined,
   );
   const [saved, setSaved] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<'prefs' | 'activity'>(
-    paramTab === 'activity' ? 'activity' : 'prefs',
-  );
-  const [activityItems, setActivityItems] = useState<ActivityEventRow[]>([]);
 
-  useEffect(() => {
-    if (paramTab === 'activity') setSettingsTab('activity');
-  }, [paramTab]);
-
-  useEffect(() => {
-    const loadAct = () => {
-      void getAllActivityEvents(80).then(setActivityItems).catch(() => {});
+  useFocusEffect(useCallback(() => {
+    if (userId == null) return;
+    let active = true;
+    const refresh = () => {
+      void getLedgerSyncStatus(userId).then((status) => {
+        if (active) setSyncStatus(status);
+      }).catch(() => {});
     };
-    loadAct();
-    return onActivityChanged(loadAct);
-  }, []);
+    refresh();
+    const unsubscribeSync = onSyncChanged(refresh);
+    const unsubscribeLedger = onLedgerChanged(refresh);
+    return () => {
+      active = false;
+      unsubscribeSync();
+      unsubscribeLedger();
+    };
+  }, [userId]));
+
+  useFocusEffect(useCallback(() => { if (paramTab === 'activity') router.replace('/(tabs)/activity'); }, [paramTab, router]));
 
   useFocusEffect(
     useCallback(() => {
@@ -156,14 +142,12 @@ export default function SettingsScreen() {
         setAutoCaptureOn(val !== 'false');
       });
       getSavedDueReminderCadence().then(setCadence);
-      getSetting(GEMINI_KEY_SETTING).then((existing) => {
+      getLedgerSetting(GEMINI_KEY_SETTING).then((existing) => {
         setHasSavedKey(Boolean(existing));
         if (existing) setApiKeyInput(existing);
       });
       getSupabaseConfig().then((cfg) => {
         setCloudCfg(cfg);
-        if (cfg.url) setSbUrlDraft(cfg.url);
-        if (cfg.anonKey) setSbKeyDraft(cfg.anonKey);
       });
     }, []),
   );
@@ -230,7 +214,7 @@ export default function SettingsScreen() {
   async function handleSaveApiKey() {
     const trimmed = apiKeyInput.trim();
     try {
-      await setSetting(GEMINI_KEY_SETTING, trimmed);
+      await setLedgerSetting(GEMINI_KEY_SETTING, trimmed);
       setHasSavedKey(trimmed.length > 0);
       showNotice(
         trimmed ? 'Key Saved' : 'Key Cleared',
@@ -263,8 +247,8 @@ export default function SettingsScreen() {
         merchant: result.merchant,
         category: result.category,
         app_name: result.app_name,
-        notes: `[parser-lab] ${result.raw_text.slice(0, 80)}…`,
         source: 'sms',
+        created_by_user_id: user?.id ?? null,
       });
       setSaved(true);
       showNotice(
@@ -295,6 +279,7 @@ export default function SettingsScreen() {
         username: usernameDraft,
         displayName: displayNameDraft,
       });
+      setProfileDraft(null);
       showNotice('Profile Updated', `Saved as @${updated.username}.`);
     } catch (e: unknown) {
       showNotice(
@@ -306,58 +291,10 @@ export default function SettingsScreen() {
     }
   }
 
-  async function handleSaveGoogleClientId() {
-    await saveGoogleClientId(googleIdDraft);
-    showNotice(
-      googleIdDraft.trim() ? 'Google Client ID Saved' : 'Google Client ID Cleared',
-      googleIdDraft.trim()
-        ? 'Live Google OAuth is now enabled on the Sign-In screen.'
-        : 'Cleared Google Web Client ID.',
-    );
-  }
-
-  async function handleSaveAndTestSupabase() {
-    setSyncingCloud(true);
-    try {
-      await saveSupabaseConfig(sbUrlDraft, sbKeyDraft);
-      const res = await testSupabaseConnection();
-      const updated = await getSupabaseConfig();
-      setCloudCfg(updated);
-      showNotice(res.ok ? 'Supabase Connected' : 'Connection Check', res.message);
-    } catch (e: unknown) {
-      showNotice('Supabase Error', e instanceof Error ? e.message : 'Could not save config.');
-    } finally {
-      setSyncingCloud(false);
-    }
-  }
-
-  async function handleCloudAuth(isSignUp: boolean) {
-    if (!sbEmailDraft.trim() || !sbPassDraft) {
-      showNotice('Missing Credentials', 'Enter your email and password for Cloud Sync.');
-      return;
-    }
-    setSyncingCloud(true);
-    try {
-      await signInCloudAccount({
-        email: sbEmailDraft,
-        password: sbPassDraft,
-        isSignUp,
-        localUser: user,
-      });
-      setSbPassDraft('');
-      setCloudCfg(await getSupabaseConfig());
-      showNotice('Cloud Session Active', 'Signed in to Supabase. Tap Sync Now to sync your ledger.');
-    } catch (e: unknown) {
-      showNotice('Cloud Auth Error', e instanceof Error ? e.message : 'Cloud sign-in failed.');
-    } finally {
-      setSyncingCloud(false);
-    }
-  }
-
   async function handleSyncNow() {
     setSyncingCloud(true);
     try {
-      const res = await syncWithSupabase(user);
+      const res = await syncWithSupabase();
       setCloudCfg(await getSupabaseConfig());
       showNotice(
         'Sync Complete',
@@ -370,6 +307,34 @@ export default function SettingsScreen() {
     }
   }
 
+  function confirmGuestImport() {
+    if (userId == null || importingGuest) return;
+    confirmAction(
+      'Import guest expenses?',
+      'Copy expenses and receipt lines from the guest ledger into this account. The original guest ledger stays on this device.',
+      async () => {
+        setImportingGuest(true);
+        try {
+          const count = await importGuestReceipts(userId);
+          showNotice('Guest import complete', count ? `Imported ${count} expense(s).` : 'There are no new guest expenses to import.');
+        } catch {
+          showNotice('Import interrupted', 'Retry to continue importing guest expenses.');
+        } finally {
+          setImportingGuest(false);
+        }
+      },
+      'Import expenses',
+    );
+  }
+
+  const hasCloudSession = Boolean(user?.cloud_user_id && cloudCfg?.cloudUserId === user.cloud_user_id && cloudCfg.hasCloudSession);
+  const syncBusy = syncingCloud || syncStatus?.phase === 'syncing';
+  const syncLabel = !hasCloudSession ? 'Local only'
+    : syncBusy ? 'Syncing'
+    : syncStatus?.phase === 'error' ? 'Needs retry'
+    : syncStatus?.queued ? 'Changes waiting'
+    : syncStatus?.lastSuccess ? 'Up to date' : 'Ready to sync';
+
   return (
     <ViceScreen>
       <ScrollView
@@ -377,71 +342,6 @@ export default function SettingsScreen() {
         contentContainerStyle={styles.content}
         keyboardShouldPersistTaps="handled"
       >
-        <View style={styles.tabSwitchRow}>
-          <TouchableOpacity
-            style={[styles.tabPill, settingsTab === 'prefs' && styles.tabPillActive]}
-            onPress={() => setSettingsTab('prefs')}
-          >
-            <Text style={[styles.tabPillText, settingsTab === 'prefs' && styles.tabPillTextActive]}>
-              Preferences
-            </Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[styles.tabPill, settingsTab === 'activity' && styles.tabPillActive]}
-            onPress={() => setSettingsTab('activity')}
-          >
-            <Activity size={13} color={settingsTab === 'activity' ? THEME.yellowInk : THEME.textSecondary} />
-            <Text style={[styles.tabPillText, settingsTab === 'activity' && styles.tabPillTextActive]}>
-              Activity ({activityItems.length})
-            </Text>
-          </TouchableOpacity>
-        </View>
-
-        {settingsTab === 'activity' ? (
-          <View style={styles.card}>
-            <View style={styles.cardHeader}>
-              <View style={styles.titleGroup}>
-                <Activity size={17} color={THEME.primaryGlow} />
-                <Text style={styles.cardTitle}>Full Activity Log</Text>
-              </View>
-              <StatusPill label={`${activityItems.length} Events`} tone="info" />
-            </View>
-            <Text style={styles.hint}>
-              Every expense, split update, settlement, friend approval, and group action.
-            </Text>
-            {activityItems.length === 0 ? (
-              <Text style={styles.hint}>No activity recorded yet.</Text>
-            ) : (
-              activityItems.map((ev) => (
-                <View key={ev.id} style={styles.actRow}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.actTitle}>{ev.title}</Text>
-                    {ev.body ? <Text style={styles.actBody}>{ev.body}</Text> : null}
-                    <Text style={styles.actTime}>
-                      {formatRelativeTime(ev.created_at)}
-                      {ev.actor_label ? ` · ${ev.actor_label}` : ''}
-                    </Text>
-                  </View>
-                  {ev.action_state !== 'none' ? (
-                    <StatusPill
-                      label={ev.action_state.toUpperCase()}
-                      tone={
-                        ev.action_state === 'accepted'
-                          ? 'success'
-                          : ev.action_state === 'declined'
-                            ? 'warning'
-                            : 'info'
-                      }
-                    />
-                  ) : null}
-                </View>
-              ))
-            )}
-          </View>
-        ) : null}
-
-        {settingsTab === 'prefs' ? (
-        <>
         {/* ── Account & Username ───────────────────── */}
         <View style={styles.card}>
           <View style={styles.cardHeader}>
@@ -478,7 +378,7 @@ export default function SettingsScreen() {
                   <TextInput
                     style={styles.handleInput}
                     value={usernameDraft}
-                    onChangeText={setUsernameDraft}
+                    onChangeText={(username) => setProfileDraft({ ...draft, userId: user.id, username })}
                     placeholder="username"
                     placeholderTextColor={THEME.textMuted}
                     autoCapitalize="none"
@@ -490,7 +390,7 @@ export default function SettingsScreen() {
                 <TextInput
                   style={styles.keyInput}
                   value={displayNameDraft}
-                  onChangeText={setDisplayNameDraft}
+                  onChangeText={(displayName) => setProfileDraft({ ...draft, userId: user.id, displayName })}
                   placeholder="Display Name"
                   placeholderTextColor={THEME.textMuted}
                 />
@@ -548,30 +448,32 @@ export default function SettingsScreen() {
           <View style={styles.cardHeader}>
             <View style={styles.titleGroup}>
               <Cloud size={17} color={THEME.primaryGlow} />
-              <Text style={styles.cardTitle}>Cloud Sync</Text>
+              <Text style={styles.cardTitle}>Sync status</Text>
             </View>
             <StatusPill
-              label={cloudCfg?.hasCloudSession ? 'SYNCED' : 'LOCAL ONLY'}
-              tone={cloudCfg?.hasCloudSession ? 'success' : 'muted'}
+              label={syncLabel}
+              tone={syncStatus?.phase === 'error' ? 'warning' : syncLabel === 'Up to date' ? 'success' : 'muted'}
             />
           </View>
 
-          {cloudCfg?.hasCloudSession ? (
+          {hasCloudSession ? (
             <View style={{ marginTop: 6, gap: 10 }}>
               <Text style={styles.hint}>
-                {cloudCfg.lastSyncedAt
-                  ? `Auto-sync active · Last synced ${new Date(cloudCfg.lastSyncedAt).toLocaleString()}`
-                  : 'Auto-sync active for your signed-in account.'}
+                {syncStatus?.lastSuccess
+                  ? `Last successful sync ${new Date(syncStatus.lastSuccess).toLocaleString()}`
+                  : 'This device is waiting for its first successful sync.'}
               </Text>
+              {syncStatus?.queued ? <Text style={styles.hint}>Some changes are saved on this device and waiting to sync.</Text> : null}
+              {syncStatus?.error ? <Text style={styles.hint}>{syncStatus.error}</Text> : null}
               <View style={styles.accountActionsRow}>
                 <TouchableOpacity
                   style={[styles.exportBtn, { flex: 1 }]}
                   onPress={handleSyncNow}
-                  disabled={syncingCloud}
+                  disabled={syncBusy}
                 >
                   <RefreshCw size={14} color={THEME.mintInk} />
                   <Text style={styles.exportBtnText}>
-                    {syncingCloud ? 'Syncing...' : 'Sync Now'}
+                    {syncBusy ? 'Syncing…' : syncStatus?.phase === 'error' ? 'Retry sync' : 'Sync now'}
                   </Text>
                 </TouchableOpacity>
               </View>
@@ -591,6 +493,16 @@ export default function SettingsScreen() {
             </View>
           )}
         </View>
+
+        {user ? (
+          <View style={styles.card}>
+            <Text style={styles.cardTitle}>Guest expenses</Text>
+            <Text style={styles.hint}>Copy guest expenses and itemized receipts to this account when you’re ready.</Text>
+            <TouchableOpacity style={styles.exportBtn} onPress={confirmGuestImport} disabled={importingGuest}>
+              <Text style={styles.exportBtnText}>{importingGuest ? 'Importing…' : 'Import guest expenses'}</Text>
+            </TouchableOpacity>
+          </View>
+        ) : null}
 
         {/* ── Appearance / Theme Mode ──────────────── */}
         <View style={styles.card}>
@@ -958,10 +870,8 @@ export default function SettingsScreen() {
           onPress={() => void triggerViceTap()}
           activeOpacity={0.7}
         >
-          <Text style={styles.versionText}>Plutilya · Leonida Edition v1.1</Text>
+          <Text style={styles.versionText}>Plutilya</Text>
         </TouchableOpacity>
-        </>
-        ) : null}
       </ScrollView>
     </ViceScreen>
   );
@@ -1323,46 +1233,4 @@ const createStyles = (THEME: AppTheme) =>
     fontWeight: '700',
     letterSpacing: 0.8,
   },
-  tabSwitchRow: {
-    flexDirection: 'row',
-    gap: 8,
-    marginBottom: 14,
-    backgroundColor: THEME.surface,
-    padding: 5,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: THEME.border,
-  },
-  tabPill: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    paddingVertical: 9,
-    borderRadius: 10,
-  },
-  tabPillActive: {
-    backgroundColor: THEME.yellow,
-  },
-  tabPillText: {
-    color: THEME.textSecondary,
-    fontSize: 13,
-    fontWeight: '800',
-  },
-  tabPillTextActive: {
-    color: THEME.yellowInk,
-    fontWeight: '900',
-  },
-  actRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingVertical: 11,
-    borderBottomWidth: 1,
-    borderBottomColor: THEME.border,
-  },
-  actTitle: { color: THEME.textPrimary, fontSize: 13, fontWeight: '700' },
-  actBody: { color: THEME.textSecondary, fontSize: 12, marginTop: 2 },
-  actTime: { color: THEME.textMuted, fontSize: 10, marginTop: 3 },
   });

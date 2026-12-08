@@ -1,6 +1,5 @@
 import type * as SQLite from 'expo-sqlite';
-import { openPlutilyaDb } from './dbClient';
-import { recordActivityEvent } from './activityRepo';
+import { notifyLedgerChanged, openPlutilyaDb } from './dbClient';
 import type { Friend, FriendConnectionStatus, Group } from '../types/models';
 
 async function getDb(): Promise<SQLite.SQLiteDatabase> {
@@ -10,8 +9,11 @@ async function getDb(): Promise<SQLite.SQLiteDatabase> {
 // ─── Composite types ─────────────────────────────────────────────────
 export interface GroupWithMembers extends Group {
   member_count: number;
-  members: Friend[];
+  pending_count?: number;
+  members: GroupFriend[];
 }
+
+export type GroupFriend = Friend & { invite_status?: 'queued' | 'pending' | 'accepted' | 'declined' };
 
 // ═══════════════════════════════════════════════════════════════════════
 //  FRIENDS
@@ -31,8 +33,9 @@ export async function addFriend(
     bio?: string | null;
     is_public?: boolean;
   },
+  database?: SQLite.SQLiteDatabase,
 ): Promise<number> {
-  const db = await getDb();
+  const db = database ?? await getDb();
   const cleanCloudId = cloudMeta?.cloud_user_id?.trim() || null;
   const cleanUsername = cloudMeta?.username?.trim().replace(/^@+/, '').toLowerCase() || null;
   const connStatus: FriendConnectionStatus = cloudMeta?.connection_status ?? 'accepted';
@@ -102,6 +105,16 @@ export async function getAllFriends(): Promise<Friend[]> {
   );
 }
 
+/** Lightweight participant labels for expense forms and split pickers. */
+export async function getApprovedFriendNames(): Promise<Pick<Friend, 'id' | 'name'>[]> {
+  const db = await getDb();
+  return db.getAllAsync<Pick<Friend, 'id' | 'name'>>(
+    `SELECT id, name FROM friends
+     WHERE COALESCE(connection_status, 'accepted') = 'accepted'
+     ORDER BY name COLLATE NOCASE ASC`,
+  );
+}
+
 /** Pending incoming & sent friend requests. */
 export async function getPendingFriendRequests(): Promise<Friend[]> {
   const db = await getDb();
@@ -116,8 +129,9 @@ export async function getPendingFriendRequests(): Promise<Friend[]> {
 export async function setFriendConnectionStatus(
   friendId: number,
   status: FriendConnectionStatus,
+  database?: SQLite.SQLiteDatabase,
 ): Promise<void> {
-  const db = await getDb();
+  const db = database ?? await getDb();
   await db.runAsync(
     `UPDATE friends SET connection_status = ? WHERE id = ?`,
     [status, friendId],
@@ -194,8 +208,9 @@ export async function incrementFriendReminderCount(friendId: number): Promise<vo
 export async function createGroup(
   name: string,
   friendIds: number[],
+  database?: SQLite.SQLiteDatabase,
 ): Promise<number> {
-  const db = await getDb();
+  const db = database ?? await getDb();
   const syncId = `grp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 
   const result = await db.runAsync(
@@ -204,19 +219,13 @@ export async function createGroup(
   );
   const groupId = result.lastInsertRowId;
 
-  for (const fid of friendIds) {
-    await db.runAsync(
-      `INSERT OR IGNORE INTO group_members (group_id, friend_id) VALUES (?, ?)`,
-      [groupId, fid],
-    );
-  }
-
-  await recordActivityEvent({
-    eventType: 'friend_approved',
-    title: `Created group "${name}"`,
-    body: `${friendIds.length} member(s) added`,
-    relatedId: String(groupId),
-  }).catch(() => {});
+  await db.runAsync(
+    `INSERT OR IGNORE INTO group_members (group_id, friend_id, invite_status)
+     SELECT ?, f.id, CASE WHEN f.cloud_user_id IS NULL THEN 'accepted' ELSE 'queued' END
+     FROM friends f JOIN json_each(?) entry ON entry.value = f.id WHERE f.connection_status = 'accepted'`,
+    [groupId, JSON.stringify(friendIds)],
+  );
+  notifyLedgerChanged();
 
   return groupId;
 }
@@ -225,23 +234,30 @@ export async function createGroup(
 export async function getAllGroupsWithMembers(): Promise<GroupWithMembers[]> {
   const db = await getDb();
 
-  const groups = await db.getAllAsync<Group>(
-    `SELECT * FROM groups ORDER BY created_at DESC`,
-  );
-
-  const result: GroupWithMembers[] = [];
-  for (const g of groups) {
-    const members = await db.getAllAsync<Friend>(
-      `SELECT f.* FROM friends f
-       INNER JOIN group_members gm ON gm.friend_id = f.id
-       WHERE gm.group_id = ?
-       ORDER BY f.name COLLATE NOCASE ASC`,
-      [g.id],
-    );
-    result.push({ ...g, member_count: members.length, members });
+  const [groups, links] = await Promise.all([
+    db.getAllAsync<Group & { pending_count: number }>(`SELECT g.*,
+      (SELECT COUNT(*) FROM group_members m WHERE m.group_id = g.id AND m.invite_status IN ('queued', 'pending')) AS pending_count
+      FROM groups g ORDER BY g.created_at DESC, g.id DESC`),
+    db.getAllAsync<Friend & { group_ids: string }>(
+      `SELECT f.*, GROUP_CONCAT(gm.group_id) AS group_ids
+       FROM friends f JOIN group_members gm ON gm.friend_id = f.id
+       WHERE gm.invite_status = 'accepted'
+       GROUP BY f.id ORDER BY f.name COLLATE NOCASE ASC, f.id ASC`,
+    ),
+  ]);
+  const membersByGroup = new Map<number, Friend[]>();
+  for (const { group_ids, ...friend } of links) {
+    for (const id of group_ids.split(',')) {
+      const groupId = Number(id);
+      const members = membersByGroup.get(groupId);
+      if (members) members.push(friend);
+      else membersByGroup.set(groupId, [friend]);
+    }
   }
-
-  return result;
+  return groups.map((group) => {
+    const members = membersByGroup.get(group.id) ?? [];
+    return { ...group, member_count: members.length, members };
+  });
 }
 
 /** Single group with its members. Returns null if not found. */
@@ -257,27 +273,28 @@ export async function getGroupById(
   const group = rows[0];
   if (!group) return null;
 
-  const members = await db.getAllAsync<Friend>(
-    `SELECT f.* FROM friends f
+  const members = await db.getAllAsync<GroupFriend>(
+    `SELECT f.*, gm.invite_status FROM friends f
      INNER JOIN group_members gm ON gm.friend_id = f.id
      WHERE gm.group_id = ?
      ORDER BY f.name COLLATE NOCASE ASC`,
     [id],
   );
 
-  return { ...group, member_count: members.length, members };
+  return { ...group, member_count: members.filter((member) => member.invite_status === 'accepted').length, members };
 }
 
 /** Add a friend to a group. */
-export async function addMemberToGroup(
-  groupId: number,
-  friendId: number,
-): Promise<void> {
+export async function addMemberToGroup(groupId: number, friendId: number): Promise<void> {
   const db = await getDb();
-  await db.runAsync(
-    `INSERT OR IGNORE INTO group_members (group_id, friend_id) VALUES (?, ?)`,
-    [groupId, friendId],
+  const result = await db.runAsync(
+    `INSERT OR IGNORE INTO group_members (group_id, friend_id, invite_status)
+     SELECT g.id, f.id, CASE WHEN f.cloud_user_id IS NULL THEN 'accepted' ELSE 'queued' END
+     FROM groups g JOIN friends f ON f.id = ?
+     WHERE g.id = ? AND g.remote_creator_id IS NULL AND f.connection_status = 'accepted'`,
+    [friendId, groupId],
   );
+  if (result.changes) notifyLedgerChanged();
 }
 
 /** Remove a friend from a group. */

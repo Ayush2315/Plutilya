@@ -18,18 +18,12 @@
 5. **Web Security Headers (`metro.config.js`):**
    - Sets `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy`, `COOP`, and `COEP`.
 
-## Reference Postgres / Supabase RLS (For Future Cloud Sync)
-If migrating `plutilya.db` to a multi-user Postgres backend, enable Row-Level Security on every table:
-```sql
-ALTER TABLE expenses ENABLE ROW LEVEL SECURITY;
-ALTER TABLE item_splits ENABLE ROW LEVEL SECURITY;
-ALTER TABLE users ENABLE ROW LEVEL SECURITY;
+## Cloud authorization
 
--- Only creator can settle immutable spends or mark spends paid
-CREATE POLICY "creator_manages_expense" ON expenses
-  FOR ALL USING (auth.uid() = created_by_user_id);
+Apply [the release migration](../supabase/migrations/202612060001_release_consent.sql) after the [base schema](../supabase/schema.sql). The profile table is owner-readable. The signed-in directory exposes public profile fields and withholds phone numbers. Friend discovery matches an exact handle or normalized Indian mobile number and returns a limited result.
 
--- Visitors can only read public profile fields; dues remain 1-on-1
-CREATE POLICY "public_profile_read" ON users
-  FOR SELECT USING (auth.uid() = id OR is_public = 1);
-```
+Only recipients can respond to pending invitations. New shared expenses require an accepted friendship, and split recipients control their own approval. A change to the amount, direction, or immutability of a shared split resets approval. A payment claim is restricted to an accepted, unpaid, non-immutable share, with creator confirmation tracked separately.
+
+Each local account and the guest session open a separate ledger database. Identity settings and the retained legacy database live on the device. This separation protects account views inside Plutilya. Browser storage and SQLite files remain subject to device and browser access controls.
+
+The [ledger sync migration](../supabase/migrations/202612060002_ledger_sync.sql) adds owner-only receipt lines, authenticated write and change-feed endpoints, and withdrawal records. Withdrawal removes the receipt lines and blocks further payment or approval actions on that bill.

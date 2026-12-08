@@ -20,8 +20,9 @@ import {
   AlertTriangle,
 } from 'lucide-react-native';
 import { getExpenseById } from '../../src/db/itemsRepo';
+import { useAuth } from '../../src/context/AuthContext';
 import {
-  getAllFriends,
+  getApprovedFriendNames,
   getAllGroupsWithMembers,
   type GroupWithMembers,
 } from '../../src/db/groupsRepo';
@@ -33,6 +34,8 @@ import {
 } from '../../src/db/splitsRepo';
 import {
   calculateItemizedSplitDetailed,
+  allocateShareToItems,
+  allocateReceiptPayments,
   type SplitItem,
   type SplitParticipant,
   type SplitAssignments,
@@ -55,14 +58,16 @@ import {
 export default function SplitExpenseScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
+  const { user } = useAuth();
+  const ownLabel = user?.display_name || user?.username || 'You';
   const { theme: THEME } = useTheme();
   const styles = useThemedStyles(createStyles);
   const { celebrateSecrets } = useViceFeedback();
   const expenseId = Number(id);
 
   const [expense, setExpense] = useState<Expense | null>(null);
-  const [items, setItems] = useState<SplitItem[]>([]);
-  const [friends, setFriends] = useState<Friend[]>([]);
+  const [items, setItems] = useState<(SplitItem & { is_summary: number })[]>([]);
+  const [friends, setFriends] = useState<Pick<Friend, 'id' | 'name'>[]>([]);
   const [groups, setGroups] = useState<GroupWithMembers[]>([]);
 
   const [includeMe, setIncludeMe] = useState(true);
@@ -70,6 +75,8 @@ export default function SplitExpenseScreen() {
     new Set(),
   );
   const [assignments, setAssignments] = useState<SplitAssignments>({});
+  const [itemPayers, setItemPayers] = useState<Partial<Record<number, number | 'ME'>>>({});
+  const [payerPicker, setPayerPicker] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const hasCustomizedSingleRef = useRef(false);
 
@@ -79,7 +86,7 @@ export default function SplitExpenseScreen() {
         hasCustomizedSingleRef.current = false;
         const [exp, allF, allG, ensured, existing] = await Promise.all([
           getExpenseById(expenseId),
-          getAllFriends(),
+          getApprovedFriendNames(),
           getAllGroupsWithMembers(),
           ensureExpenseItems(expenseId),
           getExistingSplitBootstrap(expenseId),
@@ -87,7 +94,7 @@ export default function SplitExpenseScreen() {
         setExpense(exp);
         setFriends(allF);
         setGroups(allG);
-        setItems(ensured);
+        setItems(ensured.some((item) => !item.is_summary) ? ensured.filter((item) => !item.is_summary) : ensured);
 
         if (existing.friendIds.length > 0) {
           hasCustomizedSingleRef.current = true;
@@ -109,6 +116,11 @@ export default function SplitExpenseScreen() {
     }
     return list;
   }, [friends, includeMe, selectedFriendIds]);
+
+  function payerFor(item: number): SplitParticipant {
+    const id = itemPayers[item] ?? expense?.paid_by_friend_id ?? 'ME';
+    return { id, name: id === 'ME' ? ownLabel : friends.find((friend) => friend.id === id)?.name ?? 'Friend' };
+  }
 
   // For single-item non-itemized bills, keep equal 1:1 weights synced across newly selected
   // participants until the user manually customizes steppers.
@@ -156,7 +168,7 @@ export default function SplitExpenseScreen() {
   function selectGroup(g: GroupWithMembers) {
     setSelectedFriendIds((prev) => {
       const next = new Set(prev);
-      for (const m of g.members) next.add(m.id);
+      for (const m of g.members) if (friends.some((friend) => friend.id === m.id)) next.add(m.id);
       return next;
     });
   }
@@ -212,82 +224,26 @@ export default function SplitExpenseScreen() {
     try {
       const splitInputs: SplitInput[] = [];
       const paidByFriendId = expense.paid_by_friend_id ?? null;
-
-      if (paidByFriendId) {
-        // Friend paid this bill: store what YOU ('ME') owe that friend
-        const meResult = splitSummary.results.find((r) => r.participantId === 'ME');
-        if (meResult && meResult.finalTotal > 0) {
-          if (meResult.itemBreakdown.length > 0) {
-            const targetPaise = Math.round(meResult.finalTotal * 100);
-            let runningPaise = 0;
-            meResult.itemBreakdown.forEach((bd, idx) => {
-              const isLast = idx === meResult.itemBreakdown.length - 1;
-              const rawPaise = isLast
-                ? targetPaise - runningPaise
-                : Math.round(
-                    (bd.amount + meResult.extraFeeShare / meResult.itemBreakdown.length) *
-                      100,
-                  );
-              runningPaise += rawPaise;
-              splitInputs.push({
-                expense_item_id: bd.itemId,
-                friend_id: paidByFriendId,
-                share_quantity: bd.shareQty,
-                share_amount: Math.max(0, rawPaise) / 100,
-                direction: 'i_owe',
-              });
-            });
-          } else if (items.length > 0) {
-            splitInputs.push({
-              expense_item_id: items[0].id,
-              friend_id: paidByFriendId,
-              share_quantity: 1,
-              share_amount: meResult.finalTotal,
-              direction: 'i_owe',
-            });
-          }
-        }
-      } else {
-        // You paid this bill: store exact paise-balanced rows for each friend
-        for (const r of splitSummary.results) {
-          if (r.participantId === 'ME' || r.finalTotal <= 0) continue;
-          const targetPaise = Math.round(r.finalTotal * 100);
-
-          if (r.itemBreakdown.length > 0) {
-            let runningPaise = 0;
-            const subTotal = r.itemSubtotal;
-            r.itemBreakdown.forEach((bd, idx) => {
-              const isLast = idx === r.itemBreakdown.length - 1;
-              let rowPaise: number;
-              if (isLast) {
-                rowPaise = targetPaise - runningPaise;
-              } else {
-                const ratio =
-                  subTotal > 0 ? bd.amount / subTotal : 1 / r.itemBreakdown.length;
-                rowPaise = Math.round(targetPaise * ratio);
-                runningPaise += rowPaise;
-              }
-              splitInputs.push({
-                expense_item_id: bd.itemId,
-                friend_id: r.participantId as number,
-                share_quantity: bd.shareQty,
-                share_amount: Math.max(0, rowPaise) / 100,
-                direction: 'owed_to_me',
-              });
-            });
-          } else if (items.length > 0) {
-            splitInputs.push({
-              expense_item_id: items[0].id,
-              friend_id: r.participantId as number,
-              share_quantity: 1,
-              share_amount: targetPaise / 100,
-              direction: 'owed_to_me',
-            });
-          }
+      const me = splitSummary.results.find((result) => result.participantId === 'ME');
+      const itemPayments = items.some((item) => !item.is_summary) ? allocateReceiptPayments(items,
+        splitSummary.results.map((person) => person.participantId === 'ME' ? { ...person, name: ownLabel } : person),
+        payerFor, false) : undefined;
+      for (const result of itemPayments ? [] : splitSummary.results) {
+        const target = paidByFriendId
+          ? (result.participantId === 'ME' ? paidByFriendId : null)
+          : (typeof result.participantId === 'number' ? result.participantId : null);
+        if (target === null || result.finalTotal <= 0) continue;
+        for (const line of allocateShareToItems(result, items[0].id)) {
+          splitInputs.push({
+            expense_item_id: line.itemId,
+            friend_id: target,
+            share_quantity: line.shareQty,
+            share_amount: line.amount,
+            direction: paidByFriendId ? 'i_owe' : 'owed_to_me',
+          });
         }
       }
-
-      await saveExpenseSplits(expenseId, splitInputs);
+      await saveExpenseSplits(expenseId, splitInputs, me?.finalTotal ?? 0, itemPayments);
       const unlocked = await recordAppCheckinAndEvaluate();
       if (unlocked.length > 0) celebrateSecrets(unlocked);
 
@@ -469,6 +425,26 @@ export default function SplitExpenseScreen() {
                   {formatINR(item.unit_price * item.quantity, false)}
                 </Text>
               </View>
+              {!item.is_summary && (
+                <>
+                  <TouchableOpacity accessibilityRole="button" accessibilityLabel={`Choose who paid for ${item.item_name}`}
+                    style={styles.eqBtn} onPress={() => setPayerPicker((current) => current === item.id ? null : item.id)}>
+                    <Text style={styles.itemName}>Paid by {payerFor(item.id).id === 'ME' ? 'You' : payerFor(item.id).name}</Text>
+                  </TouchableOpacity>
+                  {payerPicker === item.id && (
+                    <View style={styles.friendsGrid}>
+                      {[{ id: 'ME' as const, name: 'You' }, ...friends].map(({ id: personId, name }) => (
+                        <TouchableOpacity key={personId} accessibilityRole="button" style={styles.friendChip} onPress={() => {
+                          setItemPayers((current) => ({ ...current, [item.id]: personId }));
+                          setPayerPicker(null);
+                        }}>
+                          <Text style={styles.friendChipText}>{name}</Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                  )}
+                </>
+              )}
 
               <TouchableOpacity
                 style={styles.eqBtn}

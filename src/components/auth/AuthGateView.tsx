@@ -90,10 +90,11 @@ export function AuthGateView({ onDone, allowBack = false }: AuthGateViewProps) {
   const [displayName, setDisplayName] = useState('');
   const [phoneNumber, setPhoneNumber] = useState('');
   const [paymentQrUri, setPaymentQrUri] = useState<string | null>(null);
-  const [usernameStatus, setUsernameStatus] = useState<
-    'idle' | 'available' | 'taken' | 'invalid'
-  >('idle');
-  const [usernameMsg, setUsernameMsg] = useState('');
+  const [checkedUsername, setCheckedUsername] = useState<{
+    input: string;
+    available: boolean;
+    message: string;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
@@ -104,47 +105,36 @@ export function AuthGateView({ onDone, allowBack = false }: AuthGateViewProps) {
   // Real Google OAuth config sheet (only shown if neither Google Client ID nor Supabase Google provider is configured)
   const [googleConfigOpen, setGoogleConfigOpen] = useState(false);
   const [googleConfigReason, setGoogleConfigReason] = useState<string | null>(null);
-  const [gClientIdDraft, setGClientIdDraft] = useState(googleClientId ?? '');
+  const [googleClientIdEdit, setGClientIdDraft] = useState<string | null>(null);
+  const gClientIdDraft = googleClientIdEdit ?? googleClientId ?? '';
 
   // Post-OAuth username claim step for new Google accounts
   const [claimUserId, setClaimUserId] = useState<number | null>(null);
   const [claimUsername, setClaimUsername] = useState('');
 
-  useEffect(() => {
-    setGClientIdDraft(googleClientId ?? '');
-  }, [googleClientId]);
+  const candidate = mode === 'signup' ? username.trim() : '';
+  const syntax = validateUsername(candidate);
+  const availability = checkedUsername?.input === candidate ? checkedUsername : null;
+  const usernameStatus = !candidate ? 'idle'
+    : !syntax.valid ? 'invalid'
+    : !availability ? 'idle'
+    : availability.available ? 'available' : 'taken';
+  const usernameMsg = !candidate ? '' : syntax.error ?? availability?.message ?? '';
 
   useEffect(() => {
-    if (mode !== 'signup') {
-      setUsernameStatus('idle');
-      setUsernameMsg('');
-      return;
-    }
-    const raw = username.trim();
-    if (!raw) {
-      setUsernameStatus('idle');
-      setUsernameMsg('');
-      return;
-    }
-    const localSyntax = validateUsername(raw);
-    if (!localSyntax.valid) {
-      setUsernameStatus('invalid');
-      setUsernameMsg(localSyntax.error ?? 'Invalid username');
-      return;
-    }
+    if (!candidate || !syntax.valid) return;
     let cancelled = false;
     const timer = setTimeout(() => {
-      void checkUsernameAvailable(raw).then((res) => {
+      void checkUsernameAvailable(candidate).then((res) => {
         if (cancelled) return;
-        setUsernameStatus(res.available ? 'available' : 'taken');
-        setUsernameMsg(res.message);
-      });
+        setCheckedUsername({ input: candidate, available: res.available, message: res.message });
+      }).catch(() => {});
     }, 220);
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [username, mode, checkUsernameAvailable]);
+  }, [candidate, syntax.valid, checkUsernameAvailable]);
 
   const handleEmailSubmit = async () => {
     setErrorMsg(null);
@@ -306,7 +296,7 @@ export function AuthGateView({ onDone, allowBack = false }: AuthGateViewProps) {
               </View>
               <View>
                 <Text style={styles.brandTitle}>PLUTILYA</Text>
-                <Text style={styles.brandSub}>// ACCOUNTS & LEDGER</Text>
+                <Text style={styles.brandSub}>{'// ACCOUNTS & LEDGER'}</Text>
               </View>
             </View>
           )}

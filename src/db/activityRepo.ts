@@ -53,39 +53,25 @@ export async function recordActivityEvent(params: {
   actorLabel?: string | null;
   relatedId?: string | null;
   actionState?: string;
-}): Promise<void> {
-  const db = await getDb();
-  const isUrgent = URGENT_TYPES.has(params.eventType) ? 1 : 0;
+  urgent?: boolean;
+}, database?: SQLite.SQLiteDatabase): Promise<void> {
+  const db = database ?? await getDb();
+  const isUrgent = params.urgent ?? URGENT_TYPES.has(params.eventType) ? 1 : 0;
   const actionState = params.actionState ?? (isUrgent ? 'pending' : 'none');
 
-  if (params.remoteId) {
-    const existing = await db.getAllAsync<{ id: number; action_state: string }>(
-      `SELECT id, action_state FROM activity_events WHERE remote_id = ? LIMIT 1`,
-      [params.remoteId],
-    );
-    if (existing[0]) {
-      await db.runAsync(
-        `UPDATE activity_events
-         SET title = ?, body = ?, actor_label = ?, related_id = ?, action_state = ?
-         WHERE id = ?`,
-        [
-          params.title,
-          params.body ?? '',
-          params.actorLabel ?? null,
-          params.relatedId ?? null,
-          params.actionState ?? existing[0].action_state,
-          existing[0].id,
-        ],
-      );
-      notifyActivityChanged();
-      return;
-    }
-  }
-
-  await db.runAsync(
+  const result = await db.runAsync(
     `INSERT INTO activity_events
        (remote_id, event_type, title, body, actor_label, related_id, is_urgent, is_read, action_state, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, datetime('now'))`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, datetime('now'))
+     ON CONFLICT(remote_id) DO UPDATE SET
+       title = excluded.title, body = excluded.body, actor_label = excluded.actor_label,
+       related_id = excluded.related_id,
+       action_state = COALESCE(?, activity_events.action_state),
+       is_read = CASE WHEN excluded.action_state = 'pending' AND activity_events.action_state <> 'pending'
+         THEN 0 ELSE activity_events.is_read END
+     WHERE activity_events.title IS NOT excluded.title OR activity_events.body IS NOT excluded.body
+       OR activity_events.actor_label IS NOT excluded.actor_label OR activity_events.related_id IS NOT excluded.related_id
+       OR activity_events.action_state IS NOT COALESCE(?, activity_events.action_state)`,
     [
       params.remoteId ?? null,
       params.eventType,
@@ -95,16 +81,19 @@ export async function recordActivityEvent(params: {
       params.relatedId ?? null,
       isUrgent,
       actionState,
+      params.actionState ?? null,
+      params.actionState ?? null,
     ],
   );
-  notifyActivityChanged();
+  if (result.changes > 0) notifyActivityChanged();
 }
 
 export async function updateActivityActionState(
   remoteId: string,
   actionState: 'accepted' | 'declined' | 'pending' | 'none',
+  database?: SQLite.SQLiteDatabase,
 ): Promise<void> {
-  const db = await getDb();
+  const db = database ?? await getDb();
   await db.runAsync(
     `UPDATE activity_events SET action_state = ?, is_read = 1 WHERE remote_id = ?`,
     [actionState, remoteId],
@@ -121,6 +110,12 @@ export async function getUrgentNotifications(limit = 20): Promise<ActivityEventR
      LIMIT ?`,
     [limit],
   );
+}
+
+export async function getPendingGroupInvites(): Promise<ActivityEventRow[]> {
+  const db = await getDb();
+  return db.getAllAsync<ActivityEventRow>(`SELECT * FROM activity_events
+    WHERE event_type = 'group_invite' AND action_state = 'pending' ORDER BY id DESC`);
 }
 
 export async function getAllActivityEvents(limit = 80): Promise<ActivityEventRow[]> {

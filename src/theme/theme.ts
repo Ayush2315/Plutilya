@@ -167,7 +167,7 @@ export const LIGHT_THEME: AppTheme = {
   overlayBg: 'rgba(28, 27, 24, 0.52)',
 
   yellow: '#E85D3F', // Vibrant Terracotta primary punch
-  yellowInk: '#FAF7F0', // Soft ivory ink on Terracotta
+  yellowInk: '#1C1B18',
   mint: '#1F8A65', // Deep Botanical Sage
   mintInk: '#FAF7F0', // Soft ivory ink on Sage
   primary: '#E85D3F',
@@ -311,12 +311,14 @@ export const TABULAR_NUMS: TextStyle = {
   fontVariant: ['tabular-nums'],
 };
 
+const inrWithDecimals = new Intl.NumberFormat('en-IN', {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+const inrWholeRupees = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 });
+
 /** Format an INR figure cleanly with Indian grouping. */
 export function formatINR(amount: number, showDecimals = true): string {
   const safe = Number.isFinite(amount) ? amount : 0;
-  const formatted = safe.toLocaleString('en-IN', {
-    minimumFractionDigits: showDecimals ? 2 : 0,
-    maximumFractionDigits: showDecimals ? 2 : 0,
-  });
-  return `₹${formatted}`;
+  return `₹${(showDecimals ? inrWithDecimals : inrWholeRupees).format(safe)}`;
 }

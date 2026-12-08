@@ -1,16 +1,31 @@
 import { Platform } from 'react-native';
 import type * as SQLite from 'expo-sqlite';
-import { openPlutilyaDb } from './dbClient';
+import { LEDGER_OPERATION_SQL } from './ledgerSql';
+import { LEDGER_PROJECTIONS_SQL, OPEN_BALANCE_SHARES_SQL, REBUILD_LEDGER_PROJECTIONS_SQL } from './ledgerProjections';
+import { GROUP_ROSTER_SQL } from './groupRosterSql';
+import { ITEM_PAYMENTS_SQL } from './itemPaymentsSql';
+import { IDENTITY_DB_NAME, openNamedDatabase } from './dbClient';
 
-async function ensureColumn(
+const SCHEMA_VERSION = 9;
+
+async function ensureColumns(
   db: SQLite.SQLiteDatabase,
   table: string,
-  column: string,
-  definition: string,
+  definitions: Record<string, string>,
 ): Promise<void> {
-  const cols = await db.getAllAsync<{ name: string }>(`PRAGMA table_info(${table})`);
-  if (!cols.some((c) => c.name === column)) {
-    await db.execAsync(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition};`);
+  const readColumns = () => db.getAllAsync<{ name: string }>(`PRAGMA table_xinfo(${table})`);
+  const existing = new Set((await readColumns()).map(({ name }) => name));
+  const missing = Object.entries(definitions).filter(([name]) => !existing.has(name));
+  if (missing.length === 0) return;
+
+  try {
+    await db.execAsync(
+      missing.map(([name, definition]) => `ALTER TABLE ${table} ADD COLUMN ${name} ${definition};`).join(' '),
+    );
+  } catch (error) {
+    // A second browser tab may be migrating through the same SQLite connection.
+    const current = new Set((await readColumns()).map(({ name }) => name));
+    if (missing.some(([name]) => !current.has(name))) throw error;
   }
 }
 
@@ -18,8 +33,43 @@ async function ensureColumn(
  * Opens (or creates) the database and ensures all tables & safe migrations exist.
  * Call once at app startup.
  */
-export async function initDatabase(): Promise<SQLite.SQLiteDatabase> {
-  const db = await openPlutilyaDb();
+const initializations = new Map<string, Promise<SQLite.SQLiteDatabase>>();
+
+export function initDatabase(name = IDENTITY_DB_NAME): Promise<SQLite.SQLiteDatabase> {
+  let initialization = initializations.get(name);
+  if (!initialization) {
+    initialization = initializeSchema(name).catch((error) => {
+      initializations.delete(name);
+      throw error;
+    });
+    initializations.set(name, initialization);
+  }
+  return initialization;
+}
+
+async function initializeSchema(name: string): Promise<SQLite.SQLiteDatabase> {
+  const db = await openNamedDatabase(name);
+
+  const version = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
+  const installedVersion = version?.user_version ?? 0;
+  if (installedVersion >= SCHEMA_VERSION) return db;
+  if (installedVersion >= 7) {
+    await db.execAsync(`BEGIN IMMEDIATE;
+      ${installedVersion === 7 ? `DROP TRIGGER IF EXISTS save_receipt; ${LEDGER_OPERATION_SQL}` : ''}
+      ${OPEN_BALANCE_SHARES_SQL}
+      PRAGMA user_version = ${SCHEMA_VERSION};
+      COMMIT;`).catch(async (error) => { await db.execAsync('ROLLBACK').catch(() => {}); throw error; });
+    return db;
+  }
+  if (installedVersion >= 5) {
+    await installItemPayments(db);
+    return db;
+  }
+  if (installedVersion >= 4) {
+    await installLedgerProjections(db);
+    await installItemPayments(db);
+    return db;
+  }
 
   if (Platform.OS !== 'web') {
     try {
@@ -30,8 +80,6 @@ export async function initDatabase(): Promise<SQLite.SQLiteDatabase> {
   }
 
   await db.execAsync(`
-    PRAGMA foreign_keys = ON;
-
     CREATE TABLE IF NOT EXISTS expenses (
       id                INTEGER PRIMARY KEY AUTOINCREMENT,
       amount            REAL    NOT NULL,
@@ -122,42 +170,77 @@ export async function initDatabase(): Promise<SQLite.SQLiteDatabase> {
     CREATE INDEX IF NOT EXISTS idx_item_splits_friend_settled ON item_splits(friend_id, is_settled);
   `);
 
-  // Safe migrations for databases created in earlier milestones
-  await ensureColumn(db, 'expenses', 'paid_by_friend_id', 'INTEGER');
-  await ensureColumn(db, 'expenses', 'payment_state', "TEXT NOT NULL DEFAULT 'paid'");
-  await ensureColumn(db, 'expenses', 'created_by_user_id', 'INTEGER');
-  await ensureColumn(db, 'expenses', 'is_immutable', 'INTEGER NOT NULL DEFAULT 0');
-  await ensureColumn(db, 'expenses', 'sync_id', 'TEXT');
-  await ensureColumn(db, 'expenses', 'synced_at', 'TEXT');
-  await ensureColumn(db, 'expenses', 'remote_creator_id', 'TEXT');
-  await ensureColumn(db, 'groups', 'sync_id', 'TEXT');
-  await ensureColumn(db, 'groups', 'remote_creator_id', 'TEXT');
-  await ensureColumn(db, 'item_splits', 'remote_split_id', 'TEXT');
-  await ensureColumn(db, 'item_splits', 'approval_status', "TEXT NOT NULL DEFAULT 'accepted'");
-  await ensureColumn(db, 'friends', 'username', 'TEXT');
-  await ensureColumn(db, 'friends', 'cloud_user_id', 'TEXT');
-  await ensureColumn(db, 'friends', 'connection_status', "TEXT NOT NULL DEFAULT 'accepted'");
-  await ensureColumn(db, 'friends', 'remote_request_id', 'TEXT');
-  await ensureColumn(db, 'friends', 'payment_qr_uri', 'TEXT');
-  await ensureColumn(db, 'friends', 'avatar_url', 'TEXT');
-  await ensureColumn(db, 'friends', 'bio', 'TEXT');
-  await ensureColumn(db, 'friends', 'is_public', 'INTEGER NOT NULL DEFAULT 1');
-  await ensureColumn(db, 'friends', 'reminder_count', 'INTEGER NOT NULL DEFAULT 0');
-  await ensureColumn(db, 'users', 'phone_number', 'TEXT');
-  await ensureColumn(db, 'users', 'payment_qr_uri', 'TEXT');
-  await ensureColumn(db, 'users', 'bio', 'TEXT');
-  await ensureColumn(db, 'users', 'is_public', 'INTEGER NOT NULL DEFAULT 1');
-  await ensureColumn(db, 'users', 'email_verified', 'INTEGER NOT NULL DEFAULT 1');
-  await ensureColumn(db, 'users', 'cloud_user_id', 'TEXT');
-  await ensureColumn(db, 'item_splits', 'direction', "TEXT NOT NULL DEFAULT 'owed_to_me'");
-  await ensureColumn(db, 'item_splits', 'created_at', 'TEXT');
-  await ensureColumn(db, 'item_splits', 'settled_at', 'TEXT');
-  await ensureColumn(db, 'item_splits', 'settlement_status', "TEXT NOT NULL DEFAULT 'unpaid'");
-  await ensureColumn(db, 'item_splits', 'claimed_paid_at', 'TEXT');
-  await ensureColumn(db, 'item_splits', 'claimed_by_label', 'TEXT');
+  // Upgrade older installations using one schema read per table.
+  await ensureColumns(db, 'expenses', {
+    paid_by_friend_id: 'INTEGER',
+    payment_state: "TEXT NOT NULL DEFAULT 'paid'",
+    created_by_user_id: 'INTEGER',
+    is_immutable: 'INTEGER NOT NULL DEFAULT 0',
+    sync_id: 'TEXT',
+    synced_at: 'TEXT',
+    remote_creator_id: 'TEXT',
+    receipt_synced: 'INTEGER NOT NULL DEFAULT 0',
+    personal_share: 'REAL',
+  });
+  await ensureColumns(db, 'groups', {
+    sync_id: 'TEXT',
+    remote_creator_id: 'TEXT',
+  });
+  await ensureColumns(db, 'group_members', {
+    invite_status: "TEXT NOT NULL DEFAULT 'accepted'",
+  });
+  await ensureColumns(db, 'item_splits', {
+    remote_split_id: 'TEXT',
+    approval_status: "TEXT NOT NULL DEFAULT 'accepted'",
+    direction: "TEXT NOT NULL DEFAULT 'owed_to_me'",
+    created_at: 'TEXT',
+    settled_at: 'TEXT',
+    settlement_status: "TEXT NOT NULL DEFAULT 'unpaid'",
+    claimed_paid_at: 'TEXT',
+    claimed_by_label: 'TEXT',
+    settlement_revision: 'TEXT',
+  });
+  await ensureColumns(db, 'friends', {
+    username: 'TEXT',
+    cloud_user_id: 'TEXT',
+    connection_status: "TEXT NOT NULL DEFAULT 'accepted'",
+    remote_request_id: 'TEXT',
+    payment_qr_uri: 'TEXT',
+    avatar_url: 'TEXT',
+    bio: 'TEXT',
+    is_public: 'INTEGER NOT NULL DEFAULT 1',
+    reminder_count: 'INTEGER NOT NULL DEFAULT 0',
+  });
+  await ensureColumns(db, 'users', {
+    phone_number: 'TEXT',
+    payment_qr_uri: 'TEXT',
+    bio: 'TEXT',
+    is_public: 'INTEGER NOT NULL DEFAULT 1',
+    email_verified: 'INTEGER NOT NULL DEFAULT 1',
+    cloud_user_id: 'TEXT',
+  });
+  await ensureColumns(db, 'expense_items', {
+    is_summary: 'INTEGER NOT NULL DEFAULT 0',
+  });
   await db.execAsync(`
+      UPDATE expenses SET personal_share = CASE WHEN paid_by_friend_id IS NULL
+        THEN max(0, round(amount - (SELECT coalesce(sum(s.share_amount), 0) FROM item_splits s
+          JOIN expense_items i ON i.id=s.expense_item_id WHERE i.expense_id=expenses.id AND s.direction='owed_to_me'), 2))
+        ELSE (SELECT coalesce(sum(s.share_amount), 0) FROM item_splits s
+          JOIN expense_items i ON i.id=s.expense_item_id WHERE i.expense_id=expenses.id AND s.direction='i_owe') END,
+        receipt_synced = 0
+      WHERE remote_creator_id IS NULL AND personal_share IS NULL AND EXISTS (
+        SELECT 1 FROM item_splits s JOIN expense_items i ON i.id=s.expense_item_id WHERE i.expense_id=expenses.id);
+    DROP TRIGGER IF EXISTS replace_local_splits;
+    DROP TRIGGER IF EXISTS save_receipt;
     UPDATE item_splits SET settlement_status = 'paid' WHERE is_settled = 1 AND settlement_status = 'unpaid';
+    UPDATE expenses SET timestamp = datetime(timestamp)
+      WHERE (length(timestamp) <> 19 OR substr(timestamp, 11, 1) <> ' ')
+      AND datetime(timestamp) IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_item_splits_status ON item_splits(settlement_status);
+    CREATE INDEX IF NOT EXISTS idx_item_splits_remote_id ON item_splits(remote_split_id);
+    CREATE INDEX IF NOT EXISTS idx_expenses_sync_id ON expenses(sync_id);
+    CREATE INDEX IF NOT EXISTS idx_expenses_owner_synced_at ON expenses(created_by_user_id, synced_at);
     CREATE TABLE IF NOT EXISTS activity_events (
       id           INTEGER PRIMARY KEY AUTOINCREMENT,
       remote_id    TEXT UNIQUE,
@@ -172,7 +255,53 @@ export async function initDatabase(): Promise<SQLite.SQLiteDatabase> {
       created_at   TEXT NOT NULL DEFAULT (datetime('now'))
     );
     CREATE INDEX IF NOT EXISTS idx_activity_urgent_read ON activity_events(is_urgent, is_read);
+
+    ${LEDGER_OPERATION_SQL}
+    PRAGMA user_version = 4;
   `);
 
+  await installLedgerProjections(db);
+  await installItemPayments(db);
   return db;
+}
+
+async function installItemPayments(db: SQLite.SQLiteDatabase) {
+  await ensureColumns(db, 'expense_items', { line_index: 'INTEGER', payer_label: 'TEXT' });
+  await ensureColumns(db, 'item_splits', { item_payment_id: 'INTEGER' });
+  try {
+    await db.execAsync(`BEGIN IMMEDIATE;
+      ${ITEM_PAYMENTS_SQL}
+      DROP VIEW IF EXISTS ledger_spending_source;
+      ${LEDGER_PROJECTIONS_SQL}
+      ${GROUP_ROSTER_SQL}
+      DROP TRIGGER IF EXISTS save_receipt;
+      DROP TRIGGER IF EXISTS replace_local_splits;
+      DROP TRIGGER IF EXISTS replace_remote_receipt;
+      ${LEDGER_OPERATION_SQL}
+      ${OPEN_BALANCE_SHARES_SQL}
+      DELETE FROM app_settings WHERE key = 'cloud_checkpoint_peer_splits';
+      PRAGMA user_version = ${SCHEMA_VERSION};
+      COMMIT;`);
+  } catch (error) {
+    await db.execAsync('ROLLBACK').catch(() => {});
+    throw error;
+  }
+}
+
+async function installLedgerProjections(db: SQLite.SQLiteDatabase) {
+  const paiseColumn = (column: string) => `INTEGER GENERATED ALWAYS AS (CAST(round(${column} * 100) AS INTEGER)) VIRTUAL`;
+  await ensureColumns(db, 'expenses', { amount_paise: paiseColumn('amount'), personal_share_paise: paiseColumn('personal_share') });
+  await ensureColumns(db, 'expense_items', { unit_price_paise: paiseColumn('unit_price') });
+  await ensureColumns(db, 'item_splits', { share_paise: paiseColumn('share_amount') });
+  try {
+    await db.execAsync(`BEGIN IMMEDIATE;
+      ${LEDGER_PROJECTIONS_SQL}
+      ${REBUILD_LEDGER_PROJECTIONS_SQL}
+      ${GROUP_ROSTER_SQL}
+      PRAGMA user_version = 5;
+      COMMIT;`);
+  } catch (error) {
+    await db.execAsync('ROLLBACK').catch(() => {});
+    throw error;
+  }
 }

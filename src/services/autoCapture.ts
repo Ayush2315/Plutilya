@@ -66,7 +66,7 @@ async function processNotification(n: NotificationData): Promise<void> {
  * live events. Safe to call even when the native module is unavailable
  * (Expo Go / iOS) — it simply no-ops.
  */
-export function initAutoCapture(): void {
+export function initAutoCapture(): (() => void) | undefined {
   if (!isAvailable) return;
 
   try {
@@ -77,9 +77,10 @@ export function initAutoCapture(): void {
     }
 
     // 2. Subscribe to real-time events
-    addNotificationListener((data) => {
+    const subscription = addNotificationListener((data) => {
       void processNotification(data);
     });
+    return () => subscription?.remove();
   } catch {
     // Never crash app startup if native notification bridge is unavailable
   }

@@ -7,7 +7,7 @@ import * as SQLite from 'expo-sqlite';
 import { initDatabase } from '../src/db/schema';
 import { isSecondaryTabDb, onLedgerChanged } from '../src/db/dbClient';
 import { initAutoCapture } from '../src/services/autoCapture';
-import { scheduleBackgroundSync } from '../src/services/supabaseSync';
+import { refreshCloudIfStale, scheduleBackgroundSync } from '../src/services/supabaseSync';
 import { ThemeProvider, useTheme, useThemedStyles } from '../src/context/ThemeContext';
 import { AuthProvider, useAuth } from '../src/context/AuthContext';
 import { ViceFeedbackProvider } from '../src/context/ViceFeedbackContext';
@@ -55,11 +55,6 @@ function RootShell() {
         const database = await initDatabase();
         if (!mounted) return;
         setDb(database);
-        try {
-          initAutoCapture();
-        } catch (autoErr) {
-          console.warn('Auto-capture initialization skipped:', autoErr);
-        }
       } catch (e: unknown) {
         if (!mounted) return;
         setError(e instanceof Error ? e.message : 'Database initialization failed.');
@@ -72,19 +67,25 @@ function RootShell() {
   }, []);
 
   useEffect(() => {
+    if (!db || !authReady || needsAuthGate) return;
+    return initAutoCapture();
+  }, [authReady, db, needsAuthGate, user?.id]);
+
+  useEffect(() => {
     if (!db || !authReady || !user) return;
-    scheduleBackgroundSync(user, 600);
+    scheduleBackgroundSync(user, 1600);
     const unsubLedger = onLedgerChanged(() => {
       scheduleBackgroundSync(user, 1400);
     });
     const appSub = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
-        scheduleBackgroundSync(user, 500);
+        void refreshCloudIfStale(user).catch(() => {});
       }
     });
     const poll = setInterval(() => {
-      scheduleBackgroundSync(user, 100);
-    }, 45000);
+      if (AppState.currentState !== 'active' || isSecondaryTabDb()) return;
+      void refreshCloudIfStale(user).catch(() => {});
+    }, 60_000);
     return () => {
       unsubLedger();
       appSub.remove();
@@ -125,7 +126,7 @@ function RootShell() {
 
   return (
     <DesktopFrame>
-      <ViceFeedbackProvider>
+      <ViceFeedbackProvider key={user ? `account-${user.id}` : 'guest'}>
         {isSecondaryTabDb() ? (
           <View style={styles.secondaryTabBanner}>
             <Text style={styles.secondaryTabBannerText}>
@@ -145,6 +146,7 @@ function RootShell() {
           <Stack.Screen name="auth" options={{ headerShown: false }} />
           <Stack.Screen name="auth-callback" options={{ headerShown: false }} />
           <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+          <Stack.Screen name="settings" options={{ title: 'Settings' }} />
           <Stack.Screen
             name="category/[name]"
             options={({ route }) => ({
@@ -168,7 +170,7 @@ function RootShell() {
           />
           <Stack.Screen
             name="profile/[id]"
-            options={{ title: 'Profile & Trust Report', headerShown: true }}
+            options={{ title: 'Profile', headerShown: true }}
           />
         </Stack>
         <StatusBar style={isDark ? 'light' : 'dark'} />

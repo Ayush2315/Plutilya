@@ -7,6 +7,16 @@ export function normalizeUsername(raw: string): string {
   return raw.trim().replace(/^@+/, '').toLowerCase();
 }
 
+export function usernameIdentity(raw: string): string {
+  return normalizeUsername(raw).replaceAll('_', '');
+}
+
+export function normalizeIndianMobile(raw: string): string | null {
+  if (!/^[+0-9() -]+$/.test(raw.trim())) return null;
+  const digits = raw.replace(/\D/g, '');
+  return /^(0091|91|0)?[6-9][0-9]{9}$/.test(digits) ? `+91${digits.slice(-10)}` : null;
+}
+
 export function validateUsername(raw: string): {
   valid: boolean;
   normalized: string;
@@ -23,11 +33,11 @@ export function validateUsername(raw: string): {
       error: 'Username must be 3 to 20 characters.',
     };
   }
-  if (!USERNAME_RE.test(normalized)) {
+  if (!USERNAME_RE.test(normalized) || usernameIdentity(normalized).length < 3) {
     return {
       valid: false,
       normalized,
-      error: 'Use only lowercase letters, numbers, and underscores.',
+      error: 'Use letters, numbers, and underscores, with at least three letters or digits.',
     };
   }
   return { valid: true, normalized };

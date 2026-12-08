@@ -28,6 +28,8 @@ export interface RemoteExpenseRecord {
   payment_state: 'paid' | 'unpaid';
   is_immutable: boolean;
   timestamp: string;
+  deleted_at?: string | null;
+  personal_share?: number | null;
 }
 
 export function filterNewRemoteExpenses(

@@ -9,7 +9,7 @@ export type SplitSettlementStatus = 'unpaid' | 'pending_confirmation' | 'paid';
 
 export type SplitApprovalStatus = 'pending' | 'accepted' | 'declined';
 
-export type FriendConnectionStatus = 'accepted' | 'pending_sent' | 'pending_received' | 'declined';
+export type FriendConnectionStatus = 'accepted' | 'pending_sent' | 'pending_received' | 'declined' | 'group_only';
 
 export type ActivityEventType =
   | 'friend_request'
@@ -36,6 +36,8 @@ export interface Expense {
   created_by_user_id?: number | null;
   is_immutable?: boolean | number;
   remote_creator_id?: string | null;
+  sync_id?: string | null;
+  personal_share?: number | null;
 }
 
 // ─── Expense Items (line items on a receipt) ─────────────────────────
@@ -45,6 +47,8 @@ export interface ExpenseItem {
   item_name: string;
   unit_price: number;
   quantity: number;
+  payer_label?: string | null;
+  is_summary?: number;
 }
 
 // ─── Friends ─────────────────────────────────────────────────────────
@@ -68,6 +72,7 @@ export interface Group {
   id: number;
   name: string;
   created_at: string; // ISO 8601
+  remote_creator_id?: string | null;
 }
 
 // ─── Group Members (junction) ────────────────────────────────────────

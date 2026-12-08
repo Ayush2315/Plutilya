@@ -1,6 +1,6 @@
 import type * as SQLite from 'expo-sqlite';
 import { openPlutilyaDb } from '../db/dbClient';
-import { getLocalDateKey, parseUtcTimestamp } from '../utils/dateUtils';
+import { getLocalDateKey, parseUtcTimestamp, toSqliteUtc } from '../utils/dateUtils';
 
 async function getDb(): Promise<SQLite.SQLiteDatabase> {
   return openPlutilyaDb();
@@ -39,65 +39,65 @@ export interface GoalsSnapshot {
 const SECRET_CATALOG: Record<string, SecretAchievement> = {
   secret_night_owl: {
     id: 'secret_night_owl',
-    title: 'Vice City After Hours',
+    title: 'After Hours',
     subtitle: 'Logged an expense between midnight and 4 AM',
-    quote: '"Say Vice City, baby. Midnight cravings hitting hard."',
+    quote: 'Midnight snack, daylight-clear receipt.',
     xp: 120,
   },
   secret_on_time: {
     id: 'secret_on_time',
     title: 'Flash Checks',
     subtitle: 'Settled a split within 1 hour of creating it',
-    quote: '"Just go get me my checks!" — Faster than Jason.',
+    quote: 'Paid before the group chat could ask.',
     xp: 150,
   },
   secret_late: {
     id: 'secret_late',
     title: 'Fashionably Late',
     subtitle: 'Settled a split after letting it sit for 24+ hours',
-    quote: '"Bad luck, I guess?" — Better late than never.',
+    quote: 'One old balance off the books.',
     xp: 100,
   },
   secret_sugar_daddy: {
     id: 'secret_sugar_daddy',
-    title: 'Sugar Daddy Era',
+    title: 'Covered the Table',
     subtitle: 'Had ₹2,500+ pending owed across the squad',
-    quote: 'Man either you a saint, dumb, or straight up loaded 💰',
+    quote: 'You covered the table. Now the table has your back.',
     xp: 200,
   },
   secret_broke_check: {
     id: 'secret_broke_check',
-    title: 'Zero Bread Check',
+    title: 'Checked the Ledger',
     subtitle: 'Checked your dues while owing ₹500+ to friends',
-    quote: "Yo broke self checking the balance like it's gonna shrink 💀",
+    quote: 'A quick look at the ledger beats a surprise later.',
     xp: 100,
   },
   secret_trust_team: {
     id: 'secret_trust_team',
-    title: 'Trust? Trust.',
+    title: 'Good Company',
     subtitle: 'Settled 3+ splits across multiple friends',
-    quote: '"The only way we\'re gonna get through this is by sticking together."',
+    quote: 'Good plans start with a clear tab.',
     xp: 175,
   },
   secret_receipt_detective: {
     id: 'secret_receipt_detective',
     title: 'Receipt Detective',
     subtitle: 'Saved 3 itemized bills with 4+ line items each',
-    quote: '"If we\'re gonna do this, we\'re doing it right."',
+    quote: 'Follow the receipt. The maths always leaves a trail.',
     xp: 150,
   },
   secret_vice_easter_egg: {
     id: 'secret_vice_easter_egg',
-    title: 'Leonida Radio Unlock',
-    subtitle: 'Found the hidden 5-tap Vice City easter egg',
-    quote: '"To new beginnings." — Welcome to Leonida 🌴',
+    title: 'Plutilya Radio Unlock',
+    subtitle: 'Found the hidden five-tap radio station',
+    quote: 'The late-night station is on the air.',
     xp: 125,
   },
 };
 
 function computeRank(xp: number): { rankTitle: string; nextRankXp: number } {
   if (xp >= 900) return { rankTitle: 'Vice Kingpin', nextRankXp: 1500 };
-  if (xp >= 500) return { rankTitle: 'Leonida Star', nextRankXp: 900 };
+  if (xp >= 500) return { rankTitle: 'Night Shift Star', nextRankXp: 900 };
   if (xp >= 200) return { rankTitle: 'Vice Hustler', nextRankXp: 500 };
   return { rankTitle: 'Street Rookie', nextRankXp: 200 };
 }
@@ -136,17 +136,11 @@ async function unlockSecret(
   const def = SECRET_CATALOG[id];
   if (!def) return null;
 
-  const existing = await db.getAllAsync<{ id: string }>(
-    `SELECT id FROM unlocked_achievements WHERE id = ?`,
-    [id],
-  );
-  if (existing.length > 0) return null;
-
-  await db.runAsync(
+  const inserted = await db.runAsync(
     `INSERT OR IGNORE INTO unlocked_achievements (id, unlocked_at) VALUES (?, datetime('now'))`,
     [id],
   );
-  return def;
+  return inserted.changes ? def : null;
 }
 
 /** Record today's usage in daily_checkins and evaluate any new secret unlocks. */
@@ -200,32 +194,31 @@ export async function recordAppCheckinAndEvaluate(options?: {
   }
 
   // Aggregate checks
-  const owedRows = await db.getAllAsync<{ total: number }>(
-    `SELECT COALESCE(SUM(share_amount), 0) AS total
-     FROM item_splits
-     WHERE is_settled = 0 AND COALESCE(direction, 'owed_to_me') = 'owed_to_me'`,
-  );
-  if ((owedRows[0]?.total ?? 0) >= 2500) {
+  const milestones = await db.getFirstAsync<{
+    owed: number;
+    settled: number;
+    friends: number;
+    bigOrders: number;
+  }>(`SELECT
+    (SELECT COALESCE(SUM(share_amount), 0) FROM item_splits
+       WHERE is_settled = 0 AND approval_status = 'accepted' AND direction = 'owed_to_me') AS owed,
+    (SELECT COUNT(*) FROM item_splits WHERE is_settled = 1 AND approval_status = 'accepted') AS settled,
+    (SELECT COUNT(DISTINCT friend_id) FROM item_splits WHERE is_settled = 1 AND approval_status = 'accepted') AS friends,
+    (SELECT COUNT(*) FROM (
+       SELECT expense_id FROM expense_items GROUP BY expense_id HAVING COUNT(*) >= 4
+     )) AS bigOrders
+  `);
+  if ((milestones?.owed ?? 0) >= 2500) {
     const unlocked = await unlockSecret(db, 'secret_sugar_daddy');
     if (unlocked) newlyUnlocked.push(unlocked);
   }
 
-  const trustRows = await db.getAllAsync<{ cnt: number; friends: number }>(
-    `SELECT COUNT(*) AS cnt, COUNT(DISTINCT friend_id) AS friends
-     FROM item_splits
-     WHERE is_settled = 1`,
-  );
-  if ((trustRows[0]?.cnt ?? 0) >= 3 && (trustRows[0]?.friends ?? 0) >= 2) {
+  if (milestones && milestones.settled >= 3 && milestones.friends >= 2) {
     const unlocked = await unlockSecret(db, 'secret_trust_team');
     if (unlocked) newlyUnlocked.push(unlocked);
   }
 
-  const detectiveRows = await db.getAllAsync<{ big_orders: number }>(
-    `SELECT COUNT(*) AS big_orders FROM (
-       SELECT expense_id FROM expense_items GROUP BY expense_id HAVING COUNT(*) >= 4
-     )`,
-  );
-  if ((detectiveRows[0]?.big_orders ?? 0) >= 3) {
+  if ((milestones?.bigOrders ?? 0) >= 3) {
     const unlocked = await unlockSecret(db, 'secret_receipt_detective');
     if (unlocked) newlyUnlocked.push(unlocked);
   }
@@ -237,32 +230,29 @@ export async function recordAppCheckinAndEvaluate(options?: {
 export async function getGoalsSnapshot(): Promise<GoalsSnapshot> {
   const db = await getDb();
 
-  const [checkins, allExpenses, settledRows, itemizedRows, unlockedRows] =
+  const now = new Date();
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  const [checkins, progress, unlockedRows] =
     await Promise.all([
       db.getAllAsync<{ day: string }>(`SELECT day FROM daily_checkins ORDER BY day DESC`),
-      db.getAllAsync<{ timestamp: string }>(`SELECT timestamp FROM expenses`),
-      db.getAllAsync<{ cnt: number }>(
-        `SELECT COUNT(DISTINCT ei.expense_id || ':' || s.friend_id) AS cnt
-         FROM item_splits s
-         INNER JOIN expense_items ei ON ei.id = s.expense_item_id
-         WHERE s.is_settled = 1`,
-      ),
-      db.getAllAsync<{ cnt: number }>(
-        `SELECT COUNT(DISTINCT expense_id) AS cnt FROM expense_items`,
+      db.getFirstAsync<{ logged: number; settled: number; itemized: number }>(
+        `SELECT EXISTS (SELECT 1 FROM expenses WHERE remote_creator_id IS NULL AND timestamp >= ? AND timestamp < ?) AS logged,
+          (SELECT COUNT(DISTINCT ei.expense_id || ':' || s.friend_id)
+           FROM item_splits s JOIN expense_items ei ON ei.id = s.expense_item_id
+           WHERE s.is_settled = 1 AND s.approval_status = 'accepted') AS settled,
+          (SELECT COUNT(DISTINCT expense_id) FROM expense_items) AS itemized`,
+        [toSqliteUtc(start), toSqliteUtc(end)],
       ),
       db.getAllAsync<{ id: string; unlocked_at: string }>(
         `SELECT id, unlocked_at FROM unlocked_achievements ORDER BY unlocked_at DESC`,
       ),
     ]);
 
-  const todayKey = getLocalDateKey(new Date());
-  const todayLogged = allExpenses.filter(
-    (e) => getLocalDateKey(parseUtcTimestamp(e.timestamp)) === todayKey,
-  ).length;
-
+  const todayLogged = progress?.logged ?? 0;
   const streakDays = computeStreakDays(checkins.map((c) => c.day));
-  const settledCount = settledRows[0]?.cnt ?? 0;
-  const itemizedCount = itemizedRows[0]?.cnt ?? 0;
+  const settledCount = progress?.settled ?? 0;
+  const itemizedCount = progress?.itemized ?? 0;
 
   const visibleGoals: VisibleGoal[] = [
     {
@@ -276,7 +266,7 @@ export async function getGoalsSnapshot(): Promise<GoalsSnapshot> {
     },
     {
       id: 'vice_streak',
-      title: '3-Day Leonida Streak',
+      title: '3-Day Streak',
       description: 'Open & stay active 3 days straight',
       current: Math.min(3, streakDays),
       target: 3,

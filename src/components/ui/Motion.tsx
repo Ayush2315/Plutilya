@@ -12,6 +12,7 @@ import {
   type ViewStyle,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
+import { useIsFocused } from 'expo-router';
 
 const NATIVE_DRIVER = Platform.OS !== 'web';
 
@@ -29,8 +30,8 @@ export function FadeSlideIn({
   distance = 12,
   style,
 }: FadeSlideInProps) {
-  const opacity = useRef(new Animated.Value(0)).current;
-  const translateY = useRef(new Animated.Value(distance)).current;
+  const [opacity] = useState(() => new Animated.Value(0));
+  const [translateY] = useState(() => new Animated.Value(distance));
 
   useEffect(() => {
     Animated.parallel([
@@ -78,8 +79,8 @@ export function SpringButton({
   style,
   containerStyle,
 }: SpringButtonProps) {
-  const liftY = useRef(new Animated.Value(0)).current;
-  const scale = useRef(new Animated.Value(1)).current;
+  const [liftY] = useState(() => new Animated.Value(0));
+  const [scale] = useState(() => new Animated.Value(1));
   const [hovered, setHovered] = useState(false);
 
   const animateTo = (targetY: number, targetScale: number) => {
@@ -161,36 +162,36 @@ export function AnimatedCounter({
 }: AnimatedCounterProps) {
   const [display, setDisplay] = useState(value);
   const prevRef = useRef(value);
+  const isFocused = useIsFocused();
 
   useEffect(() => {
     const startVal = prevRef.current;
     const diff = value - startVal;
-    if (Math.abs(diff) < 0.01) {
+    if (!isFocused || Math.abs(diff) < 0.01) {
       setDisplay(value);
       prevRef.current = value;
       return;
     }
 
-    const duration = 420;
+    const duration = 280;
     const startTime = Date.now();
-    let frameId = 0;
+    let timer: ReturnType<typeof setTimeout>;
 
     const tick = () => {
       const elapsed = Date.now() - startTime;
       const t = Math.min(1, elapsed / duration);
       const eased = 1 - Math.pow(1 - t, 3);
       const current = startVal + diff * eased;
-      setDisplay(t >= 1 ? value : current);
+      prevRef.current = t >= 1 ? value : current;
+      setDisplay(prevRef.current);
       if (t < 1) {
-        frameId = requestAnimationFrame(tick);
-      } else {
-        prevRef.current = value;
+        timer = setTimeout(tick, 42);
       }
     };
 
-    frameId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frameId);
-  }, [value]);
+    timer = setTimeout(tick, 42);
+    return () => clearTimeout(timer);
+  }, [isFocused, value]);
 
   return <Text style={style}>{formatter(display)}</Text>;
 }
@@ -210,7 +211,7 @@ export function AnimatedBar({
   trackColor = 'rgba(220, 216, 207, 0.12)',
 }: AnimatedBarProps) {
   const clamped = Math.max(0, Math.min(100, percent));
-  const anim = useRef(new Animated.Value(0)).current;
+  const [anim] = useState(() => new Animated.Value(0));
 
   useEffect(() => {
     Animated.timing(anim, {
@@ -248,7 +249,7 @@ export function AnimatedBar({
   );
 }
 
-/** Live pulsing indicator dot (e.g. LOCAL SQLITE, Live Streak). */
+/** Compact status indicator. */
 export function PulseBeacon({
   color,
   size = 7,
@@ -256,38 +257,6 @@ export function PulseBeacon({
   color: string;
   size?: number;
 }) {
-  const pulse = useRef(new Animated.Value(0)).current;
-
-  useEffect(() => {
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(pulse, {
-          toValue: 1,
-          duration: 1200,
-          easing: Easing.inOut(Easing.ease),
-          useNativeDriver: NATIVE_DRIVER,
-        }),
-        Animated.timing(pulse, {
-          toValue: 0,
-          duration: 1200,
-          easing: Easing.inOut(Easing.ease),
-          useNativeDriver: NATIVE_DRIVER,
-        }),
-      ]),
-    );
-    loop.start();
-    return () => loop.stop();
-  }, [pulse]);
-
-  const ringScale = pulse.interpolate({
-    inputRange: [0, 1],
-    outputRange: [1, 1.85],
-  });
-  const ringOpacity = pulse.interpolate({
-    inputRange: [0, 1],
-    outputRange: [0.6, 0],
-  });
-
   return (
     <View
       style={{
@@ -297,15 +266,14 @@ export function PulseBeacon({
         justifyContent: 'center',
       }}
     >
-      <Animated.View
+      <View
         style={{
           position: 'absolute',
-          width: size,
-          height: size,
-          borderRadius: size / 2,
+          width: size * 1.75,
+          height: size * 1.75,
+          borderRadius: size,
           backgroundColor: color,
-          opacity: ringOpacity,
-          transform: [{ scale: ringScale }],
+          opacity: 0.22,
         }}
       />
       <View
@@ -322,29 +290,25 @@ export function PulseBeacon({
 
 /** Subtle diagonal sheen sweep for primary CTAs & hero highlights. */
 export function ShimmerSweep() {
-  const slide = useRef(new Animated.Value(-240)).current;
+  const [slide] = useState(() => new Animated.Value(-240));
+  const isFocused = useIsFocused();
 
   useEffect(() => {
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.delay(2400),
-        Animated.timing(slide, {
-          toValue: 640,
-          duration: 1300,
-          easing: Easing.inOut(Easing.quad),
-          useNativeDriver: NATIVE_DRIVER,
-        }),
-        Animated.timing(slide, {
-          toValue: -240,
-          duration: 0,
-          useNativeDriver: NATIVE_DRIVER,
-        }),
-        Animated.delay(3200),
-      ]),
-    );
-    loop.start();
-    return () => loop.stop();
-  }, [slide]);
+    if (!isFocused) return;
+    slide.setValue(-240);
+    const sweep = Animated.timing(slide, {
+      toValue: 640,
+      delay: 500,
+      duration: 550,
+      easing: Easing.inOut(Easing.quad),
+      useNativeDriver: NATIVE_DRIVER,
+      isInteraction: false,
+    });
+    sweep.start();
+    return () => sweep.stop();
+  }, [isFocused, slide]);
+
+  if (!isFocused) return null;
 
   return (
     <Animated.View
@@ -377,8 +341,8 @@ export function AnimatedSwap({
   swapKey: string | number;
   children: ReactNode;
 }) {
-  const opacity = useRef(new Animated.Value(0.25)).current;
-  const translateY = useRef(new Animated.Value(5)).current;
+  const [opacity] = useState(() => new Animated.Value(0.25));
+  const [translateY] = useState(() => new Animated.Value(5));
 
   useEffect(() => {
     opacity.setValue(0.25);

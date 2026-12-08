@@ -18,7 +18,7 @@ import {
 } from '../../src/db/expensesRepo';
 import { confirmAction } from '../../src/utils/dialogs';
 import { formatShortDate } from '../../src/utils/dateUtils';
-import type { Expense } from '../../src/types/models';
+import type { SpendingExpense } from '../../src/db/spendingRepo';
 import { useTheme, useThemedStyles } from '../../src/context/ThemeContext';
 import {
   TABULAR_NUMS,
@@ -38,7 +38,7 @@ export default function CategoryDetailScreen() {
   const cat = CATEGORY_MAP[catKey];
   const catTheme = getCatTheme(catKey);
 
-  const [expenses, setExpenses] = useState<Expense[]>([]);
+  const [expenses, setExpenses] = useState<SpendingExpense[]>([]);
   const [appBreakdown, setAppBreakdown] = useState<AppBreakdownRow[]>([]);
 
   const load = useCallback(async () => {
@@ -64,7 +64,7 @@ export default function CategoryDetailScreen() {
     });
   }
 
-  const total = expenses.reduce((s, e) => s + e.amount, 0);
+  const total = expenses.reduce((paise, expense) => paise + expense.share_paise, 0) / 100;
 
   return (
     <ViceScreen>
@@ -138,13 +138,13 @@ export default function CategoryDetailScreen() {
                 </Text>
               </View>
             </View>
-            <Text style={styles.rowAmount}>{formatINR(item.amount)}</Text>
-            <TouchableOpacity
+            <Text style={styles.rowAmount}>{formatINR(item.share_paise / 100)}</Text>
+            {!item.remote_creator_id && <TouchableOpacity
               style={styles.deleteBtn}
               onPress={() => confirmDelete(item.id)}
             >
               <Trash2 size={16} color={THEME.danger} />
-            </TouchableOpacity>
+            </TouchableOpacity>}
           </TouchableOpacity>
         )}
       />

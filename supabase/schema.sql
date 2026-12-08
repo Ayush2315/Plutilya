@@ -1,5 +1,5 @@
 -- Plutilya Cloud Sync Schema & Row-Level Security (Supabase / Postgres)
--- Run this in your Supabase SQL Editor before connecting the app.
+-- For a new project, run this in the Supabase SQL Editor, then apply supabase/migrations in order.
 
 create extension if not exists "pgcrypto";
 
@@ -101,16 +101,6 @@ create policy "expenses_owner_all"
   using (auth.uid() = created_by)
   with check (auth.uid() = created_by);
 
-create policy "expenses_participant_select"
-  on public.expenses for select
-  using (
-    exists (
-      select 1 from public.peer_splits ps
-      where ps.expense_sync_id = expenses.sync_id
-        and ps.participant_id = auth.uid()
-    )
-  );
-
 -- 3. Peer Splits & Creator Confirmations (1-on-1 isolated visibility)
 create table if not exists public.peer_splits (
   id                uuid primary key default gen_random_uuid(),
@@ -137,6 +127,16 @@ alter table public.peer_splits enable row level security;
 create policy "peer_splits_select_1on1"
   on public.peer_splits for select
   using (auth.uid() = creator_id or auth.uid() = participant_id);
+
+create policy "expenses_participant_select"
+  on public.expenses for select
+  using (
+    exists (
+      select 1 from public.peer_splits ps
+      where ps.expense_sync_id = expenses.sync_id
+        and ps.participant_id = auth.uid()
+    )
+  );
 
 -- Creator can insert or confirm/settle any split
 create policy "peer_splits_creator_manage"

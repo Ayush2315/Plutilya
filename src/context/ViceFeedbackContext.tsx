@@ -63,15 +63,16 @@ export function ViceFeedbackProvider({ children }: { children: ReactNode }) {
   const styles = useThemedStyles(createStyles);
   const [unlockVersion, setUnlockVersion] = useState(0);
   const [queue, setQueue] = useState<BannerPayload[]>([]);
-  const [active, setActive] = useState<BannerPayload | null>(null);
+  const active = queue[0];
   const [confirmReq, setConfirmReq] = useState<ConfirmDialogRequest | null>(null);
   const tapCountRef = useRef(0);
   const unlockingTapRef = useRef(false);
   const tapResetRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const slideY = useRef(new Animated.Value(-140)).current;
-  const opacity = useRef(new Animated.Value(0)).current;
+  const [slideY] = useState(() => new Animated.Value(-140));
+  const [opacity] = useState(() => new Animated.Value(0));
 
   const dismiss = useCallback(() => {
+    if (!active) return;
     Animated.parallel([
       Animated.timing(slideY, {
         toValue: -140,
@@ -83,8 +84,10 @@ export function ViceFeedbackProvider({ children }: { children: ReactNode }) {
         duration: 180,
         useNativeDriver: NATIVE_DRIVER,
       }),
-    ]).start(() => setActive(null));
-  }, [opacity, slideY]);
+    ]).start(({ finished }) => {
+      if (finished) setQueue((prev) => prev[0] === active ? prev.slice(1) : prev);
+    });
+  }, [active, opacity, slideY]);
 
   useEffect(() => {
     registerDialogHandlers({
@@ -92,7 +95,7 @@ export function ViceFeedbackProvider({ children }: { children: ReactNode }) {
         setQueue((prev) => [
           ...prev,
           {
-            overline: 'VICE CITY LEDGER',
+            overline: 'PLUTILYA',
             title,
             quote: message || 'Done.',
             kind: 'notice',
@@ -103,13 +106,6 @@ export function ViceFeedbackProvider({ children }: { children: ReactNode }) {
     });
     return () => registerDialogHandlers(null);
   }, []);
-
-  useEffect(() => {
-    if (active || queue.length === 0) return;
-    const [next, ...rest] = queue;
-    setQueue(rest);
-    setActive(next);
-  }, [active, queue]);
 
   useEffect(() => {
     if (!active) return;
@@ -179,9 +175,9 @@ export function ViceFeedbackProvider({ children }: { children: ReactNode }) {
           celebrateSecrets(unlocked);
         } else {
           showQuoteBanner(
-            'LEONIDA RADIO · EASTER EGG',
-            'Say Vice City, baby!',
-            '"To new beginnings." — "You and me Lu, we got this." 🌴',
+            'PLUTILYA RADIO',
+            'You found the late-night station.',
+            'For the crew that always remembers to split dessert.',
           );
         }
       } catch {
@@ -231,7 +227,7 @@ export function ViceFeedbackProvider({ children }: { children: ReactNode }) {
                       active.kind === 'notice' && { color: THEME.teal },
                     ]}
                   >
-                    {active.kind === 'notice' ? 'VICE CITY LEDGER' : active.overline}
+                    {active.overline}
                   </Text>
                   {active.xp ? (
                     <Text style={styles.xpBadge}>+{active.xp} RESPECT</Text>

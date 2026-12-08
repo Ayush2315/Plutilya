@@ -25,15 +25,19 @@ import {
   type UserAccount,
 } from '../db/authRepo';
 import { setSetting } from '../db/settingsRepo';
+import { initDatabase } from '../db/schema';
+import { activateLedgerWorkspace } from '../db/ledgerWorkspace';
 import {
   fetchSupabaseOAuthUser,
   parseOAuthCallbackUrl,
   startGoogleOAuth,
+  type GoogleProfilePayload,
 } from '../services/googleAuth';
 import {
   getSupabaseConfig,
   isRemoteUsernameAvailable,
   pushProfileChangesToCloud,
+  readOwnCloudProfile,
   resendCloudConfirmation,
   saveCloudTokens,
   scheduleBackgroundSync,
@@ -42,7 +46,7 @@ import {
   signOutCloudAccount,
   signUpCloudAuth,
 } from '../services/supabaseSync';
-import { validateEmail, validatePassword, validateUsername } from '../utils/authValidation';
+import { deriveUsernameSuggestion, validateEmail, validatePassword, validateUsername } from '../utils/authValidation';
 
 export type SignUpResult =
   | { status: 'signed_in'; user: UserAccount }
@@ -94,6 +98,35 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+async function completeGoogleSignIn(profile: GoogleProfilePayload) {
+  const { supabaseUserId, supabaseAccessToken, supabaseRefreshToken } = profile;
+  if (!supabaseUserId || !supabaseAccessToken) return upsertGoogleUser(profile);
+
+  const remote = await readOwnCloudProfile(supabaseUserId, supabaseAccessToken);
+  const suggested = deriveUsernameSuggestion(profile.displayName);
+  const username = remote?.username ?? (
+    await isRemoteUsernameAvailable(suggested) && await isLocalUsernameAvailable(suggested)
+      ? suggested
+      : `${suggested.slice(0, 11)}_${supabaseUserId.slice(0, 8)}`
+  );
+  const user = await upsertVerifiedCloudUser({
+    email: profile.email,
+    username,
+    displayName: remote?.display_name ?? profile.displayName,
+    avatarUrl: remote ? remote.avatar_url : profile.avatarUrl,
+    phoneNumber: remote?.phone_number,
+    paymentQrUri: remote?.payment_qr_uri,
+    bio: remote?.bio,
+    isPublic: remote?.is_public,
+    cloudUserId: supabaseUserId,
+    authProvider: 'google',
+  });
+  await saveCloudTokens(supabaseAccessToken, supabaseUserId, supabaseRefreshToken);
+  if (!remote) await pushProfileChangesToCloud(user);
+  scheduleBackgroundSync(user, 1600);
+  return { user, isNewUser: !remote };
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false);
   const [user, setUser] = useState<UserAccount | null>(null);
@@ -110,6 +143,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       listAllUsers(),
       getSupabaseConfig(),
     ]);
+    await activateLedgerWorkspace(session.user?.id ?? null, session.isGuest);
     setUser(session.user);
     setActiveSyncUser(session.user);
     setIsGuest(session.isGuest);
@@ -136,6 +170,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const consumeOAuthUrl = async (rawUrl: string) => {
       if (!rawUrl || !rawUrl.includes('access_token=')) return;
+      await initDatabase();
       const parsed = parseOAuthCallbackUrl(rawUrl);
       const sbCfg = await getSupabaseConfig();
       if (!parsed.accessToken || !sbCfg.url || !sbCfg.anonKey) return;
@@ -146,29 +181,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           parsed.accessToken,
           parsed.refreshToken,
         );
-        if (prof.supabaseUserId) {
-          await saveCloudTokens(
-            parsed.accessToken,
-            prof.supabaseUserId,
-            parsed.refreshToken,
-          );
-        }
-        const upserted = await upsertGoogleUser({
-          email: prof.email,
-          googleSub: prof.googleSub,
-          displayName: prof.displayName,
-          avatarUrl: prof.avatarUrl,
-        });
-        if (prof.supabaseUserId) {
-          await pushProfileChangesToCloud({
-            ...upserted.user,
-            cloud_user_id: prof.supabaseUserId,
-          }).catch(() => {});
-          scheduleBackgroundSync(
-            { ...upserted.user, cloud_user_id: prof.supabaseUserId },
-            400,
-          );
-        }
+        await completeGoogleSignIn(prof);
       } catch {
         // Fall through cleanly
       }
@@ -176,6 +189,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     // Handle OAuth / email-confirm redirect URL on Web & Native deep links
     const bootstrap = async () => {
+      await initDatabase();
       if (
         Platform.OS === 'web' &&
         typeof window !== 'undefined' &&
@@ -195,11 +209,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       await refreshAccounts();
     };
-    void bootstrap();
+    void bootstrap().catch(() => {
+      // The root layout surfaces initialization errors.
+    });
 
     if (Platform.OS !== 'web') {
       const sub = Linking.addEventListener('url', ({ url }) => {
-        void consumeOAuthUrl(url).then(() => refreshAccounts());
+        void consumeOAuthUrl(url).then(() => refreshAccounts()).catch(() => {});
       });
       return () => sub.remove();
     }
@@ -286,7 +302,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
         await pushProfileChangesToCloud(localAcc);
         await refreshAccounts();
-        scheduleBackgroundSync(localAcc, 400);
+        scheduleBackgroundSync(localAcc, 1600);
         return { status: 'signed_in', user: localAcc };
       }
 
@@ -327,7 +343,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           authProvider: 'email',
         });
         await refreshAccounts();
-        scheduleBackgroundSync(acc, 400);
+        scheduleBackgroundSync(acc, 1600);
         return acc;
       }
 
@@ -361,31 +377,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       throw new Error(res.message);
     }
 
-    if (res.profile.supabaseAccessToken && res.profile.supabaseUserId) {
-      await saveCloudTokens(
-        res.profile.supabaseAccessToken,
-        res.profile.supabaseUserId,
-        res.profile.supabaseRefreshToken,
-      );
-    }
-
-    const upserted = await upsertGoogleUser({
-      email: res.profile.email,
-      googleSub: res.profile.googleSub,
-      displayName: res.profile.displayName,
-      avatarUrl: res.profile.avatarUrl,
-    });
-
-    if (res.profile.supabaseAccessToken && res.profile.supabaseUserId) {
-      await pushProfileChangesToCloud({
-        ...upserted.user,
-        cloud_user_id: res.profile.supabaseUserId,
-      });
-      scheduleBackgroundSync(
-        { ...upserted.user, cloud_user_id: res.profile.supabaseUserId },
-        400,
-      );
-    }
+    const upserted = await completeGoogleSignIn(res.profile);
 
     await refreshAccounts();
     return {
@@ -396,6 +388,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [googleClientId, refreshAccounts, sbGoogleEnabled, sbKeyCached, sbUrlCached]);
 
   const continueAsGuest = useCallback(async () => {
+    await signOutCloudAccount();
     await setGuestMode(true);
     await refreshAccounts();
   }, [refreshAccounts]);
@@ -417,8 +410,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           throw new Error(uCheck.message);
         }
       }
-      const updated = await updateUserProfile(user.id, updates);
-      await pushProfileChangesToCloud(updated).catch(() => {});
+      const updated = await updateUserProfile(user.id, updates, pushProfileChangesToCloud);
       await refreshAccounts();
       return updated;
     },

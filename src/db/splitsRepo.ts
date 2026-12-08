@@ -1,8 +1,10 @@
 import type * as SQLite from 'expo-sqlite';
 import { notifyLedgerChanged, openPlutilyaDb } from './dbClient';
 import { recordActivityEvent } from './activityRepo';
+import { createSalt } from '../utils/authValidation';
 import type { Friend, SplitApprovalStatus, SplitDirection, SplitSettlementStatus } from '../types/models';
 import type { ParticipantResult, SplitAssignments } from '../services/splitEngine';
+import type { ReceiptItemPaymentInput } from './itemPaymentsRepo';
 import {
   calculateSplitBalances,
   calculateTrustReport,
@@ -49,6 +51,8 @@ export interface PendingConfirmationRow {
   claimed_paid_at: string | null;
   claimed_by_label: string | null;
   created_by_user_id: number | null;
+  item_payment_id: number | null;
+  item_name: string | null;
 }
 
 // ─── Group dues row ──────────────────────────────────────────────────
@@ -95,15 +99,16 @@ export interface GlobalLedgerSummary {
 
 export async function ensureExpenseItems(
   expenseId: number,
-): Promise<{ id: number; item_name: string; unit_price: number; quantity: number }[]> {
+): Promise<{ id: number; item_name: string; unit_price: number; quantity: number; is_summary: number }[]> {
   const db = await getDb();
   let items = await db.getAllAsync<{
     id: number;
     item_name: string;
     unit_price: number;
     quantity: number;
+    is_summary: number;
   }>(
-    `SELECT id, item_name, unit_price, quantity FROM expense_items WHERE expense_id = ?`,
+    `SELECT id, item_name, unit_price, quantity, is_summary FROM expense_items WHERE expense_id = ? ORDER BY id`,
     [expenseId],
   );
 
@@ -114,8 +119,8 @@ export async function ensureExpenseItems(
     );
     if (expense[0]) {
       await db.runAsync(
-        `INSERT INTO expense_items (expense_id, item_name, unit_price, quantity)
-         VALUES (?, ?, ?, 1)`,
+        `INSERT INTO expense_items (expense_id, item_name, unit_price, quantity, is_summary)
+         VALUES (?, ?, ?, 1, 1)`,
         [expenseId, expense[0].merchant, expense[0].amount],
       );
       items = await db.getAllAsync<{
@@ -123,8 +128,9 @@ export async function ensureExpenseItems(
         item_name: string;
         unit_price: number;
         quantity: number;
+        is_summary: number;
       }>(
-        `SELECT id, item_name, unit_price, quantity FROM expense_items WHERE expense_id = ?`,
+        `SELECT id, item_name, unit_price, quantity, is_summary FROM expense_items WHERE expense_id = ? ORDER BY id`,
         [expenseId],
       );
     }
@@ -140,29 +146,19 @@ export async function ensureExpenseItems(
 export async function saveExpenseSplits(
   expenseId: number,
   splits: SplitInput[],
+  personalShare: number,
+  itemPayments?: ReceiptItemPaymentInput[],
 ): Promise<void> {
   const db = await getDb();
 
-  await db.runAsync(
-    `DELETE FROM item_splits WHERE expense_item_id IN
-       (SELECT id FROM expense_items WHERE expense_id = ?)`,
-    [expenseId],
-  );
-
-  for (const s of splits) {
-    const roundedAmount = Math.round(s.share_amount * 100) / 100;
-    const direction: SplitDirection = s.direction ?? 'owed_to_me';
-    await db.runAsync(
-      `INSERT INTO item_splits (expense_item_id, friend_id, share_quantity, share_amount, is_settled, direction, created_at)
-       VALUES (?, ?, ?, ?, 0, ?, datetime('now'))`,
-      [s.expense_item_id, s.friend_id, s.share_quantity, roundedAmount, direction],
-    );
-  }
+  await db.runAsync(`INSERT INTO ledger_operations (kind, payload) VALUES ('splits', ?)`, [
+    JSON.stringify({ expenseId, splits, personalShare, item_payments: itemPayments }),
+  ]);
   notifyLedgerChanged();
   await recordActivityEvent({
     eventType: 'settlement',
-    title: 'Marked split paid',
-    body: `Payment confirmation requested on Expense #${expenseId}.`,
+    title: 'Saved bill split',
+    body: 'Participant shares are ready to review.',
     relatedId: String(expenseId),
   }).catch(() => {});
 }
@@ -176,7 +172,7 @@ export async function getSplitsByExpenseId(
        s.friend_id,
        f.name AS friend_name,
        f.phone_number,
-       COALESCE(SUM(s.share_amount), 0) AS total_owed,
+       COALESCE(SUM(s.share_paise), 0) / 100.0 AS total_owed,
        MIN(s.is_settled) AS is_settled,
        CASE
          WHEN MIN(s.is_settled) = 1 THEN 'paid'
@@ -192,7 +188,7 @@ export async function getSplitsByExpenseId(
      FROM item_splits s
      INNER JOIN expense_items ei ON ei.id = s.expense_item_id
      INNER JOIN friends f ON f.id = s.friend_id
-     WHERE ei.expense_id = ?
+     WHERE ei.expense_id = ? AND s.item_payment_id IS NULL
      GROUP BY s.friend_id
      ORDER BY f.name COLLATE NOCASE ASC`,
     [expenseId],
@@ -330,10 +326,11 @@ export async function toggleFriendExpenseSettled(
          settlement_status = CASE WHEN ? = 1 THEN 'paid' ELSE 'unpaid' END,
          settled_at = CASE WHEN ? = 1 THEN datetime('now') ELSE NULL END,
          claimed_paid_at = NULL,
-         claimed_by_label = NULL
+         claimed_by_label = NULL,
+         settlement_revision = ?
      WHERE friend_id = ?
-       AND expense_item_id IN (SELECT id FROM expense_items WHERE expense_id = ?)`,
-    [settled ? 1 : 0, settled ? 1 : 0, settled ? 1 : 0, friendId, expenseId],
+       AND item_payment_id IS NULL AND expense_item_id IN (SELECT id FROM expense_items WHERE expense_id = ?)`,
+    [settled ? 1 : 0, settled ? 1 : 0, settled ? 1 : 0, createSalt(), friendId, expenseId],
   );
   notifyLedgerChanged();
   await recordActivityEvent({
@@ -348,15 +345,18 @@ export async function toggleFriendExpenseSettled(
 /** Participant approves or declines an incoming split created toward them. */
 export async function respondToIncomingSplitLocal(
   expenseId: number,
+  remoteSplitId: string,
   approve: boolean,
+  database?: SQLite.SQLiteDatabase,
 ): Promise<void> {
-  const db = await getDb();
+  const db = database ?? await getDb();
   const status: SplitApprovalStatus = approve ? 'accepted' : 'declined';
   await db.runAsync(
     `UPDATE item_splits
      SET approval_status = ?
-     WHERE expense_item_id IN (SELECT id FROM expense_items WHERE expense_id = ?)`,
-    [status, expenseId],
+     WHERE remote_split_id = ?
+       AND item_payment_id IS NULL AND expense_item_id IN (SELECT id FROM expense_items WHERE expense_id = ?)`,
+    [status, remoteSplitId, expenseId],
   );
   notifyLedgerChanged();
 }
@@ -375,16 +375,23 @@ export async function claimFriendSplitPaid(
   if (expRows[0]?.is_immutable === 1) {
     throw new Error('Immutable spends can only be marked paid by the creator.');
   }
-  await db.runAsync(
+  const result = await db.runAsync(
     `UPDATE item_splits
      SET is_settled = 0,
          settlement_status = 'pending_confirmation',
          claimed_paid_at = datetime('now'),
-         claimed_by_label = ?
+         claimed_by_label = ?,
+         settlement_revision = ?
      WHERE friend_id = ?
+       AND approval_status = 'accepted'
+       AND settlement_status = 'unpaid'
+       AND item_payment_id IS NULL
+       AND (remote_split_id IS NULL OR direction = 'i_owe' OR
+            NOT EXISTS (SELECT 1 FROM expenses WHERE id = ? AND remote_creator_id IS NOT NULL))
        AND expense_item_id IN (SELECT id FROM expense_items WHERE expense_id = ?)`,
-    [claimedByLabel ?? null, friendId, expenseId],
+    [claimedByLabel ?? null, createSalt(), friendId, expenseId, expenseId],
   );
+  if (result.changes === 0) throw new Error('Only an approved, unpaid share can be marked paid.');
   notifyLedgerChanged();
   await recordActivityEvent({
     eventType: 'settlement',
@@ -405,27 +412,35 @@ export async function resolveFriendSplitClaim(
 }
 
 /** Lightweight query for pending participant payment confirmations awaiting creator approval. */
-export async function getPendingConfirmations(): Promise<PendingConfirmationRow[]> {
+export async function getPendingConfirmations(userId: number | null): Promise<PendingConfirmationRow[]> {
   const db = await getDb();
   return db.getAllAsync<PendingConfirmationRow>(
-    `SELECT
+    `SELECT * FROM (SELECT
        ei.expense_id,
        e.merchant,
        e.amount,
        s.friend_id,
        f.name AS friend_name,
-       COALESCE(SUM(s.share_amount), 0) AS total_owed,
+       COALESCE(SUM(s.share_paise), 0) / 100.0 AS total_owed,
        MAX(s.claimed_paid_at) AS claimed_paid_at,
        MAX(s.claimed_by_label) AS claimed_by_label,
-       e.created_by_user_id
+       e.created_by_user_id, NULL AS item_payment_id, NULL AS item_name
      FROM item_splits s
      INNER JOIN expense_items ei ON ei.id = s.expense_item_id
      INNER JOIN expenses e ON e.id = ei.expense_id
      INNER JOIN friends f ON f.id = s.friend_id
      WHERE s.is_settled = 0 AND s.settlement_status = 'pending_confirmation'
+       AND s.approval_status = 'accepted' AND e.remote_creator_id IS NULL
+       AND s.item_payment_id IS NULL AND (e.created_by_user_id IS NULL OR e.created_by_user_id = ?)
      GROUP BY ei.expense_id, s.friend_id
-     ORDER BY MAX(s.claimed_paid_at) DESC
+     UNION ALL
+     SELECT i.expense_id, e.merchant, e.amount, coalesce(p.counterparty_id, 0), p.debtor_label, p.share_amount,
+       p.claimed_paid_at, NULL, e.created_by_user_id, p.id, i.item_name
+     FROM expense_item_payments p JOIN expense_items i ON i.id = p.expense_item_id JOIN expenses e ON e.id = i.expense_id
+     WHERE p.can_confirm = 1 AND p.approval_status = 'accepted' AND p.settlement_status = 'pending_confirmation'
+     ) ORDER BY claimed_paid_at DESC
      LIMIT 20`,
+    [userId],
   );
 }
 
@@ -439,18 +454,11 @@ export async function getGroupDuesSummary(
        f.id AS friend_id,
        f.name AS friend_name,
        f.phone_number,
-       COALESCE(SUM(
-         CASE
-           WHEN s.is_settled = 0 AND COALESCE(s.direction, 'owed_to_me') = 'owed_to_me' THEN s.share_amount
-           WHEN s.is_settled = 0 AND s.direction = 'i_owe' THEN -s.share_amount
-           ELSE 0
-         END
-       ), 0) AS total_unsettled
+       (COALESCE(b.owed_paise, 0) - COALESCE(b.owe_paise, 0)) / 100.0 AS total_unsettled
      FROM friends f
      INNER JOIN group_members gm ON gm.friend_id = f.id
-     LEFT JOIN item_splits s ON s.friend_id = f.id AND COALESCE(s.approval_status, 'accepted') = 'accepted'
-     WHERE gm.group_id = ?
-     GROUP BY f.id
+     LEFT JOIN ledger_outstanding b ON b.friend_id = f.id
+     WHERE gm.group_id = ? AND gm.invite_status = 'accepted'
      ORDER BY total_unsettled DESC`,
     [groupId],
   );
@@ -585,8 +593,8 @@ export async function getFriendProfileSummary(
        e.timestamp,
        COALESCE(e.is_immutable, 0) AS is_immutable,
        e.created_by_user_id,
-       COALESCE(MAX(s.direction), 'owed_to_me') AS direction,
-       COALESCE(SUM(s.share_amount), 0) AS share_amount,
+       COALESCE(s.direction, 'owed_to_me') AS direction,
+       COALESCE(SUM(s.share_paise), 0) / 100.0 AS share_amount,
        MIN(s.is_settled) AS is_settled,
        CASE
          WHEN MIN(s.is_settled) = 1 THEN 'paid'
@@ -599,7 +607,7 @@ export async function getFriendProfileSummary(
      INNER JOIN expense_items ei ON ei.id = s.expense_item_id
      INNER JOIN expenses e ON e.id = ei.expense_id
      WHERE s.friend_id = ? AND COALESCE(s.approval_status, 'accepted') = 'accepted'
-     GROUP BY e.id
+     GROUP BY e.id, s.direction, s.is_settled
      ORDER BY e.timestamp DESC`,
     [friendId],
   );
@@ -681,8 +689,8 @@ export async function getFriendProfileSummary(
 }
 
 /** Your own Trust Score / Credit Report across the entire ledger. */
-export async function getMyTrustReport(): Promise<TrustReport> {
-  const db = await getDb();
+export async function getMyTrustReport(database?: SQLite.SQLiteDatabase): Promise<TrustReport> {
+  const db = database ?? await getDb();
   const rows = await db.getAllAsync<{
     direction: SplitDirection;
     share_amount: number;

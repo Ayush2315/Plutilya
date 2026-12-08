@@ -1,4 +1,4 @@
-import { memo, useEffect, useState } from 'react';
+import { memo, useState } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
 import Svg, { Circle, G } from 'react-native-svg';
 import { useTheme, useThemedStyles } from '../../context/ThemeContext';
@@ -26,26 +26,7 @@ export const SpendDonutChart = memo(function SpendDonutChart({
 }: SpendDonutChartProps) {
   const { isDark } = useTheme();
   const styles = useThemedStyles(createStyles);
-  const [drawProgress, setDrawProgress] = useState(0);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
-
-  useEffect(() => {
-    let frame = 0;
-    const duration = 540;
-    const start = Date.now();
-    setDrawProgress(0);
-
-    const tick = () => {
-      const t = Math.min(1, (Date.now() - start) / duration);
-      const eased = 1 - Math.pow(1 - t, 3);
-      setDrawProgress(eased);
-      if (t < 1) {
-        frame = requestAnimationFrame(tick);
-      }
-    };
-    frame = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frame);
-  }, [total, items.map((i) => i.amount).join(',')]);
 
   const radius = (size - strokeWidth) / 2;
   const circumference = 2 * Math.PI * radius;
@@ -75,7 +56,7 @@ export const SpendDonutChart = memo(function SpendDonutChart({
             {total > 0 &&
               activeSlices.map((slice) => {
                 const rawLen = (slice.amount / total) * circumference;
-                const drawLen = Math.max(0, rawLen - gapLen) * drawProgress;
+                const drawLen = Math.max(0, rawLen - Math.min(gapLen, rawLen / 2));
                 const strokeDashoffset = -cumulativeOffset;
                 cumulativeOffset += rawLen;
                 const isSelected = selectedKey === slice.key;
