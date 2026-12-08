@@ -1,134 +1,64 @@
 # Plutilya
 
-A local-first, cloud-synced expense tracker, itemized bill splitter, and peer ledger built with **Expo**, **React Native**, **Expo Router**, **SQLite**, and **Supabase** — running seamlessly across **Android**, **iOS**, and **Web**.
+Plutilya is an expense tracker and shared ledger for everyday bills in Indian rupees. Log your own purchases, split a receipt with friends, and see who paid for each item and what each person owes.
 
-- **Live Web App:** [https://plutilya.expo.app](https://plutilya.expo.app)
-- **Android APK (Direct Download):** [Download Latest Release (.apk)](https://expo.dev/artifacts/eas/zHEse2gAmwTnS2Tln7xBP5-Sar13hQp6z7fS8aVQOIk.apk)
+[**Open the web app →**](https://plutilya.expo.app/) · [Download the Android APK](https://expo.dev/artifacts/eas/NsAGMhXmruN-If9TOEdw5r-VGw46Hx-b6bUWe-Cyloo.apk)
 
----
+![Plutilya dashboard showing monthly spending, balances, and recent expenses with sample data](docs/images/plutilya-dashboard.png)
 
-## Key Features
+## What you can do
 
-### Authentication & Identity
-- **Google OAuth + Email/Password Auth:** Sign in via verified **Google OAuth** (Web popup/redirect & native mobile deep-link `/auth-callback`) or **Email + Password + Confirm Password** with email confirmation and globally unique `@username` handles.
-- **GitHub-Style `@username` Profiles:** Customize display name, optional mobile number, bio, avatar, **Payment QR Code**, and **Public / Private** visibility. Visiting a friend's profile strictly isolates **1-on-1 dues** between you and them (edit controls hidden for visitors).
-- **Guest Mode:** Explore or use the ledger locally offline before signing in.
+- **Track personal spending.** Add everyday expenses, see your spending by category, and export your records as CSV.
+- **Split an entire bill or individual items.** Split ₹150 three ways and each person’s share is ₹50. For an itemized receipt, choose who shares each line and who paid for it. One friend can pay for the pizza while another pays for the drinks.
+- **Calculate while you enter an expense.** Open the calculator next to Search or inside Add Expense, then send the result to the bill total or an item price. Item prices add up automatically as you enter them.
+- **Review a bill and settle it line by line.** Open the receipt to see which items you’re part of, raise a question with the person who paid, or mark an individual share as paid for them to confirm.
+- **Correct saved expenses.** Edit the description, category, or notes after saving. Eligible changes to the amounts or shares go back through approval.
+- **Share with people you know.** Find friends by username or mobile number, create groups, and review invitations, split requests, and payment confirmations in Activity.
 
-### WhatsApp-Style Friends, Requests & Mutual Consent
-- **Dedicated Friends Tab:** Search registered users by **mobile phone number** (normalized digits matching e.g. `+91 98765 43210` or `9876543210`) or **`@username`**.
-- **Friend Request Approval:** Friends must explicitly **Approve** incoming friend requests before either side can split expenses together.
-- **Consent Before Debt Applies:** Incoming splits created toward you require explicit **Approve / Decline (Dispute)** confirmation before adding to active dues or impacting your Trust Index.
-- **Invite Link & Web APK Download:** Invite friends not yet on Plutilya via `https://plutilya.expo.app?invite=1`, where they can sign up on Web or tap **Download Android App (.apk)**.
+## Try it
 
-### Notifications & Full Activity Log
-- **Top Circular Notification Bell:** Compact floating alert panel displaying urgent actionable items—**Friend Requests**, **Expenses Created Toward You**, and **Group Invites**—with inline **Approve / Join / Decline** buttons.
-- **Settings → Activity Tab:** Chronological audit log of all logged expenses, splits saved, settlements, sync events, group creations, and friend approvals.
+Open the web app and choose **Continue as Guest** to try a personal ledger without creating an account. Sign in with Google or email when you want to sync your records or share a bill with someone.
 
-### Splitting, Immutable Balances & Trust Index
-- **Itemized & Fair Splitting:** Split bills line-by-line or equally across friends and groups with proportional fee/discount distribution and paise-exact rounding.
-- **Flexible Payment States:** Track creator-paid, friend-paid, or **"No One Paid Yet"** spends; participants can request **Mark Myself Paid** (`Pending Confirm`), while creators directly settle/confirm.
-- **Immutable (Separate) Spends:** Mark specific loans or drops as **Immutable** so they never net against other spends and remain strictly creator-only to settle.
-- **Plutilya Trust Index (`0–100`):** Behavior-driven score starting at **`0 / 100 · No Record`** (not copied from traditional `300–900` credit scores), updating dynamically from settlement history, payment claims, and response behavior.
+The features above describe the hosted web app. The downloadable Android APK and the source snapshot on `main` are earlier versions.
 
-### Cross-Device Sync, Web Multi-Tab & Themes
-- **Automatic Supabase Sync & RLS:** Background sync on login, app focus, and ledger changes with automatic JWT token refresh (`refresh_token`) and strict PostgreSQL Row-Level Security (1-on-1 `peer_splits` isolation, no anonymous table reads).
-- **Multi-Tab Web SQLite (`BroadcastChannel` RPC):** Opening multiple or duplicate browser tabs shares one live OPFS SQLite database seamlessly without `createSyncAccessHandle` lock errors, and automatically promotes a secondary tab if the primary tab closes.
-- **Dual Editorial Themes:** Instant toggle between **Void-Ink Dark** and **Warm Paper Light** palettes, plus **SMS Parser Lab**, **Bill Scan (OCR)**, and **CSV Export**.
+## Run locally
 
----
+Use **Node.js 24 LTS (24.3 or later)** and npm.
 
-## Tech Stack
-
-- **Framework:** Expo SDK 58 · React Native 0.88 · React 19 · TypeScript
-- **Navigation:** Expo Router (file-based tabs & stack routes)
-- **Local Database:** `expo-sqlite` (native SQLite on mobile; `wa-sqlite` + OPFS with `BroadcastChannel` RPC on Web)
-- **Cloud Backend:** Supabase Auth (Google OAuth + Email/Password) & PostgreSQL REST + RLS (`supabase/schema.sql`)
-- **Security:** `PBKDF2-HMAC-SHA256` local shadows, constant-time string comparison, login throttling, URI/XSS sanitization, authenticated-only RLS policies, and Android minimal permissions (`app.json` + [docs/SECURITY.md](docs/SECURITY.md))
-- **UI & Charts:** `lucide-react-native` · `react-native-svg` · `expo-linear-gradient`
-
----
-
-## Project Structure
-
-```text
-plutilya/
-├── app/
-│   ├── (tabs)/
-│   │   ├── _layout.tsx         # Navigation shell, Notification Bell, Search & Theme toggle
-│   │   ├── dashboard.tsx       # Financial overview, charts & Trust summary
-│   │   ├── add-expense.tsx     # New Drop entry, OCR scan, Paid By & Immutable toggle
-│   │   ├── friends.tsx         # Mobile no. & @username search, requests & invite sharing
-│   │   ├── groups.tsx          # Squad groups & member dues
-│   │   └── settings.tsx        # Preferences, Cloud Sync, Activity Log & CSV export
-│   ├── category/[name].tsx     # Category spend breakdown
-│   ├── expense/[id].tsx        # Expense details, Split consent, Creator/Participant settle
-│   ├── group/[id].tsx          # Squad dues summary
-│   ├── profile/[id].tsx        # GitHub-style profile, QR, 1-on-1 dues & Trust Index
-│   ├── split/[id].tsx          # Itemized bill splitter
-│   ├── auth.tsx                # Sign-in / Sign-up / Account switcher
-│   └── auth-callback.tsx       # Native & web OAuth deep-link callback handler
-├── src/
-│   ├── components/             # UI primitives, NotificationBellPanel, AuthGateView, charts
-│   ├── constants/              # Categories, item catalog & appLinks (Web / APK URLs)
-│   ├── context/                # AuthContext, ThemeContext & ViceFeedbackContext
-│   ├── db/                     # SQLite schema, multi-tab RPC bridge & repositories
-│   ├── services/               # Split engine, Trust Index, SMS parser, OCR & Supabase sync
-│   ├── theme/                  # Void-Ink Dark & Warm Paper Light design tokens
-│   └── utils/                  # Auth validation, PBKDF2 hashing, date & sync helpers
-├── supabase/
-│   └── schema.sql              # Postgres tables, RPCs (phone/username search) & RLS policies
-├── docs/
-│   └── SECURITY.md             # Security architecture & hardening guide
-├── app.json                    # Expo config, plutilya:// scheme & blockedPermissions
-└── eas.json                    # EAS Build profiles (Android preview APK & production AAB)
+```sh
+git clone https://github.com/Ayush2315/Plutilya.git
+cd Plutilya
+npm ci
+npm run web
 ```
 
----
+Open the URL Expo prints in the terminal. To start the native development server, run `npm start` and follow the on-screen device or simulator instructions. Use `npm run export:web` to export a web build into `dist/`.
 
-## Getting Started
+### Enable sign-in and sync
 
-### 1. Install Dependencies
-```bash
-npm install
+Guest mode works without a Supabase project. To test account sign-in and cross-device sync against your own backend:
+
+1. Create a Supabase project and run [`supabase/schema.sql`](supabase/schema.sql) in its SQL Editor. If your release includes additional SQL migrations, apply them in filename order.
+2. Create a `.env` file at the repository root with your project URL and public client key. Use a publishable or legacy anon key for this app.
+3. In Supabase Authentication, set the Site URL to your web origin and allow the exact callback URLs for your clients. Expo Web typically starts at `http://localhost:8081`. Standalone mobile builds use `plutilya://auth-callback`. Enable the Google provider in Supabase if you want Google sign-in.
+4. Restart Expo, then verify sharing with two accounts in separate browser profiles or on separate devices.
+
+```dotenv
+EXPO_PUBLIC_SUPABASE_URL=https://your-project.supabase.co
+EXPO_PUBLIC_SUPABASE_ANON_KEY=your-publishable-or-anon-key
 ```
 
-### 2. Configure Supabase (Optional for Local-Only, Required for Cloud Sync)
-1. Create a free Supabase project and run [supabase/schema.sql](supabase/schema.sql) in the **Supabase SQL Editor**.
-2. In **Authentication → URL Configuration → Redirect URLs**, add your web origin and `plutilya://**` for native mobile deep links.
-3. Configure `.env` (or `eas.json` build env) with:
-   ```env
-   EXPO_PUBLIC_SUPABASE_URL=https://your-project.supabase.co
-   EXPO_PUBLIC_SUPABASE_ANON_KEY=your-publishable-or-anon-key
-   ```
+## How it works
 
-### 3. Run Locally
-```bash
-# Start Expo dev server (Android, iOS, Web)
-npx expo start
+| Layer | Implementation |
+| --- | --- |
+| App | TypeScript, Expo SDK 58, React Native, and Expo Router |
+| Local storage | SQLite with separate workspaces for guests and signed-in accounts |
+| Sync and access | Supabase Auth and Postgres, with row-level security for shared records |
+| Split calculations | Integer paise are used to allocate shares and keep them equal to the bill total |
 
-# Or launch directly on Web / Android
-npx expo start --web
-npx expo start --android
-```
-
-### 4. Typecheck, Bundle & Build
-```bash
-# TypeScript check
-npx tsc --noEmit
-
-# Export production Web bundle (dist/)
-npx expo export -p web
-
-# Deploy Web Hosting on Expo EAS
-eas deploy --prod --non-interactive --dev-domain plutilya
-
-# Build Android APK / Production AAB via EAS
-eas build -p android --profile preview
-eas build -p android --profile production
-```
-
----
+See [the security notes](docs/SECURITY.md) for more detail. To report an issue, include your platform, the steps to reproduce it, and sample amounts if the problem involves a split. [GitHub Issues](https://github.com/Ayush2315/Plutilya/issues)
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+[MIT](LICENSE)
